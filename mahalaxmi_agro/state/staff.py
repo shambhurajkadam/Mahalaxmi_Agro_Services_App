@@ -26,6 +26,9 @@ class Member(TypedDict):
     can_customers: bool
     can_purchases: bool
     can_credit: bool
+    can_gallery: bool
+    can_discount: bool
+    can_edit_invoice: bool
 
 
 class PermOpt(TypedDict):

@@ -11,7 +11,7 @@ from ..state.base import BaseState
 # decides what each phone may receive.
 FARMER_TABLES = (
     "products,product_variants,public_stock,product_images,categories,brands,settings,"
-    "product_reviews,catalog_signal"
+    "product_reviews,catalog_signal,shop_settings,gallery_signal"
 )
 
 

@@ -8,11 +8,12 @@ import reflex as rx
 
 from .. import i18n, supa
 from .auth import AuthState
+from .base import MAP_FAILED, fetch_shop_location
 from .common import db_error_text
 
 TEXT_KEYS = (
     "shop_name_mr", "shop_name_en", "phone", "whatsapp_number", "address_mr", "address_en", "opening_hours",
-    "gstin", "license_fertilizer", "license_pesticide", "license_seed", "shop_lat", "shop_lng", "expiry_alert_days",
+    "gstin", "license_fertilizer", "license_pesticide", "license_seed", "expiry_alert_days",
 )
 
 
@@ -35,6 +36,18 @@ class SettingsState(AuthState):
     locating: bool = False
     loc_msg: str = ""
 
+    # Shop location (saved in `shop_settings`, shown to farmers on the Google map)
+    loc_address: str = ""
+    loc_lat: str = ""
+    loc_lng: str = ""
+    loc_place_id: str = ""
+    loc_query: str = ""
+    loc_nonce: int = 0
+    loc_suggest: str = ""
+    loc_saving: bool = False
+    loc_error: str = ""
+    loc_flash: str = ""
+
     categories: list[CatRow] = []
     c_en: str = ""
     c_mr: str = ""
@@ -42,15 +55,32 @@ class SettingsState(AuthState):
     cat_error: str = ""
     cat_flash: str = ""
 
+    @staticmethod
+    def _pin(lat_text: str, lng_text: str) -> tuple[float, float] | None:
+        """(lat, lng) typed or picked on this screen, or None when empty or not a valid place."""
+        try:
+            lat, lng = float(lat_text.strip()), float(lng_text.strip())
+        except ValueError:
+            return None
+        return (lat, lng) if -90 <= lat <= 90 and -180 <= lng <= 180 else None
+
     @rx.var
     def has_pin(self) -> bool:
-        return bool(self.f.get("shop_lat", "").strip() and self.f.get("shop_lng", "").strip())
+        return self._pin(self.loc_lat, self.loc_lng) is not None
 
     @rx.var
     def pin_href(self) -> str:
-        if not self.has_pin:
-            return ""
-        return f"https://www.google.com/maps/search/?api=1&query={self.f['shop_lat'].strip()},{self.f['shop_lng'].strip()}"
+        pin = self._pin(self.loc_lat, self.loc_lng)
+        return f"https://www.google.com/maps/search/?api=1&query={pin[0]},{pin[1]}" if pin else ""
+
+    @rx.var
+    def edit_map_on(self) -> bool:
+        """The interactive map can be drawn here (key set and Google has not refused it)."""
+        return self.maps_enabled and self.map_status not in MAP_FAILED
+
+    @rx.var
+    def loc_suggest_text(self) -> str:
+        return i18n.text(self.language, "loc_use_google", a=self.loc_suggest) if self.loc_suggest else ""
 
     # ---------------------------------------------------------------- load
     async def _load(self) -> str:
@@ -66,6 +96,7 @@ class SettingsState(AuthState):
         except supa.SupabaseError as exc:
             self.error = db_error_text(self.language, exc)
             return "error"
+        shop = await fetch_shop_location(token)
         values = {r["key"]: r.get("value") for r in rows}
         f = {k: "" for k in TEXT_KEYS}
         for k in TEXT_KEYS:
@@ -76,6 +107,12 @@ class SettingsState(AuthState):
             f["expiry_alert_days"] = "30"
         self.f = f
         self.show_qty = values.get("show_public_stock_quantity") is True
+        if shop is not None:
+            lat, lng = shop.get("latitude"), shop.get("longitude")
+            self.loc_address = str(shop.get("address") or "")
+            self.loc_lat = "" if lat is None else f"{float(lat):.6f}"
+            self.loc_lng = "" if lng is None else f"{float(lng):.6f}"
+            self.loc_place_id = str(shop.get("place_id") or "")
         self._build_cats(cats)
         self.error = ""
         return "ok"
@@ -144,10 +181,95 @@ class SettingsState(AuthState):
         self.locating = False
         if isinstance(result, str) and result.startswith("ok:"):
             lat, _, lng = result[3:].partition(",")
-            self.f = {**self.f, "shop_lat": lat, "shop_lng": lng}
+            self.loc_lat, self.loc_lng, self.loc_place_id = lat, lng, ""
+            self.loc_suggest = ""
+            self.loc_flash = ""
             self.loc_msg = i18n.text(self.language, "set_loc_got")
         else:
             self.loc_msg = i18n.text(self.language, "set_loc_denied")
+
+    @rx.event
+    def set_loc(self, key: str, value: str):
+        """Typed into one of the location boxes."""
+        if key == "address":
+            self.loc_address = value[:400]
+        elif key == "query":
+            self.loc_query = value[:300]
+        elif key in ("lat", "lng"):
+            setattr(self, f"loc_{key}", value[:20])
+            self.loc_place_id = ""
+        self.loc_flash = ""
+        self.loc_error = ""
+
+    @rx.event
+    def loc_search(self):
+        """Ask the map to find the typed address (Google's Geocoding API runs in the browser)."""
+        lang = self.language
+        query = self.loc_query.strip() or self.loc_address.strip()
+        if not self.edit_map_on:
+            self.loc_error = i18n.text(lang, "loc_need_key")
+            return
+        if not query:
+            self.loc_error = i18n.text(lang, "loc_query_empty")
+            return
+        self.loc_query = query
+        self.loc_error = ""
+        self.map_notice = ""
+        self.loc_nonce += 1
+
+    @rx.event
+    def map_picked(self, lat: str, lng: str, address: str, place_id: str):
+        """The owner tapped the map, dragged the pin, or the address search found a place."""
+        self.loc_lat, self.loc_lng, self.loc_place_id = lat, lng, place_id
+        self.loc_flash = ""
+        self.loc_error = ""
+        self.loc_msg = ""
+        address = (address or "").strip()
+        if address and not self.loc_address.strip():
+            self.loc_address = address[:400]
+            self.loc_suggest = ""
+        else:
+            self.loc_suggest = address if address and address != self.loc_address.strip() else ""
+
+    @rx.event
+    def use_suggested_address(self):
+        if self.loc_suggest:
+            self.loc_address = self.loc_suggest[:400]
+            self.loc_suggest = ""
+
+    @rx.event
+    async def save_location(self):
+        lang = self.language
+        lat_text, lng_text = self.loc_lat.strip(), self.loc_lng.strip()
+        lat = lng = None
+        if lat_text or lng_text:
+            pin = self._pin(self.loc_lat, self.loc_lng)
+            if pin is None:
+                self.loc_error = i18n.text(lang, "loc_invalid")
+                return
+            lat, lng = pin
+        token = await self.token()
+        if not token:
+            yield rx.redirect("/login")
+            return
+        self.loc_saving = True
+        self.loc_error = ""
+        yield
+        try:
+            row = await supa.rpc(
+                "save_shop_location",
+                {"p_address": self.loc_address.strip(), "p_latitude": lat, "p_longitude": lng, "p_place_id": self.loc_place_id or None},
+                token,
+            )
+        except supa.SupabaseError as exc:
+            self.loc_error = db_error_text(lang, exc)
+            self.loc_saving = False
+            return
+        self.loc_saving = False
+        self.loc_flash = i18n.text(lang, "loc_saved")
+        self.loc_suggest = ""
+        if isinstance(row, dict):
+            self._apply_shop_location(row)
 
     @rx.event
     async def save(self):

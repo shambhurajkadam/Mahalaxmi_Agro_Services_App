@@ -33,6 +33,7 @@ def top_bar() -> rx.Component:
             live_pill(CatalogState.live, CatalogState.live_text),
             language_switch(CatalogState.change_language),
             theme_toggle(),
+            rx.el.a(rx.icon("images", size=18), TR["nav_gallery_public"], href="/gallery", class_name="link-quiet nav-gallery", id="nav-gallery"),
             rx.el.a(TR["owner_login"], href="/login", class_name="link-quiet"),
             class_name="wrap topbar-inner",
         ),
@@ -77,6 +78,21 @@ def visit_block() -> rx.Component:
             class_name="visit-body",
         ),
         class_name="visit",
+    )
+
+
+def gallery_card() -> rx.Component:
+    return rx.el.a(
+        rx.el.span(rx.icon("images", size=30), class_name="gc-icon"),
+        rx.el.span(
+            rx.el.b(TR["gal_title"], class_name="gc-title"),
+            rx.el.span(TR["gal_home_hint"], class_name="gc-sub"),
+            class_name="gc-text",
+        ),
+        rx.el.span(rx.icon("arrow-right", size=22), class_name="gc-go"),
+        href="/gallery",
+        class_name="gallery-card",
+        id="home-gallery",
     )
 
 
@@ -140,6 +156,7 @@ def catalog_page() -> rx.Component:
                     ),
                 ),
             ),
+            gallery_card(),
             visit_block(),
             find_us(),
             rx.el.footer(

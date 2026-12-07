@@ -5,7 +5,19 @@ from urllib.parse import quote_plus
 
 import reflex as rx
 
-from .. import config, i18n
+from .. import config, i18n, supa
+
+
+MAP_FAILED = ("nokey", "auth_failed", "load_failed")
+
+
+async def fetch_shop_location(token: str | None = None) -> dict | None:
+    """The saved shop place (address and pin). Readable by everyone; None when it cannot be read."""
+    try:
+        rows = await supa.select("shop_settings", {"select": "address,latitude,longitude,place_id", "id": "eq.1"}, token)
+    except supa.SupabaseError:
+        return None
+    return rows[0] if rows else None
 
 
 class BaseState(rx.State):
@@ -24,6 +36,17 @@ class BaseState(rx.State):
     # The exact pin is set by the owner (Settings). Until then the map searches the address.
     shop_lat: str = config.SHOP_LAT
     shop_lng: str = config.SHOP_LNG
+
+    # Place saved by the owner in `shop_settings` (read with the public key). Google Maps needs the browser key.
+    shop_place_id: str = ""
+    shop_map_address: str = ""
+    shop_loc_loaded: bool = False
+    maps_key: str = config.GOOGLE_MAPS_API_KEY
+    maps_map_id: str = config.GOOGLE_MAPS_MAP_ID
+    # loading | ready | nokey | auth_failed | load_failed   (set by the map in the visitor's browser)
+    map_status: str = "loading"
+    map_notice: str = ""
+    dir_note: str = ""
 
     # "How far am I?" (the visitor's position is worked out in their own browser and never sent to us)
     locating: bool = False
@@ -64,6 +87,57 @@ class BaseState(rx.State):
         return number if low <= number <= high else None
 
     @rx.var
+    def maps_enabled(self) -> bool:
+        return bool(self.maps_key.strip())
+
+    @rx.var
+    def map_interactive(self) -> bool:
+        """Draw the Google Maps JavaScript map (key present, a pin saved, and Google has not refused it)."""
+        return self.maps_enabled and self.map_has_pin and self.map_status not in MAP_FAILED
+
+    @rx.var
+    def map_fallback(self) -> bool:
+        return not self.map_interactive
+
+    @rx.var
+    def map_loading(self) -> bool:
+        return self.map_interactive and self.map_status != "ready"
+
+    @rx.var
+    def map_problem(self) -> str:
+        """Why the interactive map is not shown (for the owner's screen; farmers just see the fallback)."""
+        lang = self.language
+        if not self.maps_enabled:
+            return i18n.text(lang, "map_err_nokey")
+        if self.map_status == "auth_failed":
+            return i18n.text(lang, "map_err_auth")
+        if self.map_status == "load_failed":
+            return i18n.text(lang, "map_err_load")
+        return ""
+
+    @rx.var
+    def map_notice_text(self) -> str:
+        key = {"geocode_none": "map_err_geocode_none", "geocode_error": "map_err_geocode"}.get(self.map_notice, "")
+        return i18n.text(self.language, key) if key else ""
+
+    @rx.var
+    def dir_note_text(self) -> str:
+        key = {"denied": "dir_note_denied", "no_gps": "dir_note_nogps", "gps": ""}.get(self.dir_note, "")
+        return i18n.text(self.language, key) if key else ""
+
+    @rx.var
+    def map_address_text(self) -> str:
+        """The address shown beside the map: the owner's saved address, else the shop's usual address."""
+        return self.shop_map_address or self.shop_address
+
+    @rx.var
+    def map_destination(self) -> str:
+        """Where directions go: the exact pin, or (before the owner saves one) the shop's name and address."""
+        if self.map_has_pin:
+            return f"{float(self.shop_lat)},{float(self.shop_lng)}"
+        return config.SHOP_MAP_QUERY
+
+    @rx.var
     def map_has_pin(self) -> bool:
         return self._coord(self.shop_lat, -90, 90) is not None and self._coord(self.shop_lng, -180, 180) is not None
 
@@ -86,6 +160,31 @@ class BaseState(rx.State):
     def map_dir_href(self) -> str:
         # With no origin Google Maps starts from the person's current location.
         return f"https://www.google.com/maps/dir/?api=1&destination={self._map_place()}&travelmode=driving"
+
+    @rx.event
+    def map_event(self, status: str):
+        """Reported by the map running in the visitor's browser."""
+        if status in ("loading", "ready", "nokey", "auth_failed", "load_failed"):
+            self.map_status = status
+            if status == "ready":
+                self.map_notice = ""
+        else:
+            self.map_notice = status
+
+    @rx.event
+    def directions_event(self, how: str):
+        self.dir_note = how if how in ("denied", "no_gps") else ""
+
+    def _apply_shop_location(self, row: dict | None) -> None:
+        """The place the owner saved. Without a saved pin the older settings (or the address search) are used."""
+        self.shop_loc_loaded = True
+        if not row:
+            return
+        lat, lng = row.get("latitude"), row.get("longitude")
+        if lat is not None and lng is not None:
+            self.shop_lat, self.shop_lng = str(lat), str(lng)
+        self.shop_place_id = str(row.get("place_id") or "")
+        self.shop_map_address = str(row.get("address") or "").strip()
 
     @rx.event
     def find_distance(self):

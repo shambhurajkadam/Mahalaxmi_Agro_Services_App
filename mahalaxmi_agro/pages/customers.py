@@ -5,6 +5,7 @@ from __future__ import annotations
 import reflex as rx
 
 from ..components.admin import admin_page
+from ..components.payform import payment_form
 from ..components.shell import banner, spinner
 from ..state.auth import AuthState
 from ..state.base import BaseState
@@ -81,29 +82,8 @@ def pay_dialog() -> rx.Component:
         rx.dialog.content(
             rx.dialog.title(TR["cust_take_payment"], class_name="dlg-title"),
             rx.dialog.description(S.pay_name, class_name="sub"),
-            rx.el.div(TR["cust_owes"], ": ", rx.el.b(S.pay_due)),
-            rx.el.div(
-                rx.el.div(
-                    rx.el.label(TR["cust_amount"], html_for="pay-amount"),
-                    rx.el.input(id="pay-amount", value=S.pay_amount, on_change=S.set_pay("amount"), input_mode="decimal", autocomplete="off", max_length=12),
-                    class_name="field",
-                ),
-                rx.el.div(
-                    rx.el.label(TR["bill_method"], html_for="pay-method"),
-                    rx.el.select(
-                        rx.foreach(S.method_opts, lambda m: rx.el.option(m["name"], value=m["id"])),
-                        id="pay-method", value=S.pay_method, on_change=S.set_pay("method"), class_name="select",
-                    ),
-                    class_name="field",
-                ),
-                rx.el.div(
-                    rx.el.label(TR["bill_note"], html_for="pay-note"),
-                    rx.el.input(id="pay-note", value=S.pay_note, on_change=S.set_pay("note"), autocomplete="off", max_length=200),
-                    class_name="field",
-                ),
-                style={"marginTop": "10px"},
-            ),
-            banner(S.pay_error, "bad"),
+            rx.el.div(TR["cust_owes"], ": ", rx.el.b(S.pay_due, id="pay-due")),
+            rx.el.div(payment_form(S, due_text=S.pay_due), style={"marginTop": "10px"}),
             rx.el.div(
                 rx.dialog.close(rx.el.button(TR["cancel"], type="button", class_name="btn btn-line")),
                 rx.el.button(TR["cust_save_payment"], type="button", on_click=S.do_payment, disabled=S.pay_busy,

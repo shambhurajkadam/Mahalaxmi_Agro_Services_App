@@ -19,7 +19,7 @@ import re
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import parse_qsl
 
@@ -41,11 +41,14 @@ USERS = {  # email -> (password, user id)
     f"sita.devi@{DOMAIN}": ("staff-pass-2", STAFF_PROD_ID),
     f"farmer.one@{DOMAIN}": ("farmer-pass-1", FARMER_ID),
 }
+USERS_INITIAL = dict(USERS)
 CAT_NAMES = ["Fertilizers", "Water Soluble Fertilizers", "Pesticides", "Insecticides", "Fungicides", "Herbicides", "Seeds",
              "Micronutrients", "Plant Growth Regulators", "Bio Fertilizers", "Bio Pesticides", "Drip Irrigation", "Agricultural Equipment"]
 CAT_MR = ["रासायनिक खते", "पाण्यात विरघळणारी खते", "कीडनाशके", "कीटकनाशके", "बुरशीनाशके", "तणनाशके", "बियाणे", "सूक्ष्म अन्नद्रव्ये",
           "वाढ नियंत्रक", "जैविक खते", "जैविक कीडनाशके", "ठिबक सिंचन", "शेती अवजारे"]
 
+GALLERY_CATS = ["Shop Photos", "Fertilizers", "Pesticides", "Seeds", "Agriculture Products", "Farming Activities", "Crop Photos", "New Arrivals",
+                "Offers and Events", "Other Photos"]
 STATE: dict = {}
 SOCKETS: list[dict] = []
 BLOCK_WS = {"on": False}
@@ -53,6 +56,7 @@ TOKENS: dict[str, str] = {}
 REFRESH: dict[str, str] = {}
 STORAGE: dict[str, tuple[bytes, str]] = {}
 CALLS: list[str] = []
+PERM_KEYS = ("products", "stock", "billing", "customers", "purchases", "credit", "gallery", "discount", "edit_invoice")
 
 
 def now() -> str:
@@ -61,11 +65,21 @@ def now() -> str:
 
 def reset() -> None:
     STATE.clear()
+    USERS.clear()  # passwords changed or accounts created by an earlier run go back to the starting set
+    USERS.update(USERS_INITIAL)
     cats = [{"id": f"cat-{i}", "name_en": n, "name_mr": CAT_MR[i], "name_hi": n, "icon": "", "sort_order": i, "is_active": True} for i, n in enumerate(CAT_NAMES)]
     STATE.update(
         categories=cats, brands=[], products=[], product_variants=[], inventory=[], product_costs=[], product_images=[],
         product_reviews=[], product_review_contacts=[], customers=[], sales=[], customer_ledger=[], stock_movements=[], batches=[], enquiries=[], notifications=[],
         catalog_signal=[{"id": 1, "changed_at": now()}],
+        gallery_signal=[{"id": 1, "changed_at": now()}],
+        gallery_categories=[{"id": f"gcat-{i}", "slug": n.lower().replace(' ', '-'), "name_en": n, "name_mr": n + ' (mr)', "name_hi": n + ' (hi)', "sort_order": (i + 1) * 10,
+                             "is_active": True, "is_default": True, "created_at": now(), "updated_at": now()} for i, n in enumerate(GALLERY_CATS)],
+        gallery_images=[], invoices=[], invoice_items=[], payment_records=[], invoice_audit=[],
+        invoice_settings=[{"id": 1, "shop_name": "MAHALAXMI AGRO SERVICES", "shop_phone": "+91 7774067302", "shop_address": "Wathar Phata, Wathar Ni., Satara",
+                           "gstin": "", "gst_enabled": False, "price_includes_tax": True, "invoice_prefix": "MAS", "round_off": True, "payment_details": "",
+                           "terms": "", "thank_you": "Thank you for your business!", "signature_label": "Authorized Signature", "updated_at": now()}],
+        shop_settings=[{"id": 1, "address": "", "latitude": None, "longitude": None, "place_id": None, "updated_at": now()}],
         settings=[
             {"key": "shop_name_mr", "value": "महालक्ष्मी ॲग्रो सर्व्हिसेस", "is_public": True},
             {"key": "shop_name_en", "value": "Mahalaxmi Agro Services", "is_public": True},
@@ -80,8 +94,10 @@ def reset() -> None:
             {"id": FARMER_ID, "role": "farmer", "full_name": "", "is_active": True},
         ],
         staff=[
-            {"user_id": STAFF_STOCK_ID, "can_products": False, "can_stock": True, "can_billing": False, "can_customers": False, "can_purchases": False, "can_credit": False},
-            {"user_id": STAFF_PROD_ID, "can_products": True, "can_stock": False, "can_billing": False, "can_customers": False, "can_purchases": False, "can_credit": False},
+            {"user_id": STAFF_STOCK_ID, "can_products": False, "can_stock": True, "can_billing": False, "can_customers": False, "can_purchases": False, "can_credit": False,
+             "can_gallery": False, "can_discount": False, "can_edit_invoice": False},
+            {"user_id": STAFF_PROD_ID, "can_products": True, "can_stock": False, "can_billing": False, "can_customers": False, "can_purchases": False, "can_credit": False,
+             "can_gallery": False, "can_discount": False, "can_edit_invoice": False},
         ],
     )
 
@@ -163,7 +179,7 @@ def catalog_view() -> list[dict]:
     return rows
 
 
-ANON_TABLES = {"catalog_view", "categories", "settings", "product_images", "product_reviews", "catalog_signal", "public_stock", "brands"}
+ANON_TABLES = {"catalog_view", "categories", "settings", "product_images", "product_reviews", "catalog_signal", "public_stock", "brands", "shop_settings", "gallery_signal", "gallery_categories", "gallery_images"}
 
 
 def table_rows(name: str, w: dict) -> list[dict] | None:
@@ -175,6 +191,15 @@ def table_rows(name: str, w: dict) -> list[dict] | None:
     if name not in STATE:
         return None
     rows = STATE[name]
+    if name in ("gallery_categories", "gallery_images"):
+        if has_perm(w, "gallery"):
+            return rows
+        if name == "gallery_categories":
+            return [r for r in rows if r["is_active"]]
+        live = {c["id"] for c in STATE["gallery_categories"] if c["is_active"]}
+        return [r for r in rows if r["is_published"] and r["category_id"] in live]
+    if name in ("invoices", "invoice_items", "payment_records", "invoice_audit", "invoice_settings"):
+        return rows if has_perm(w, "billing") else []
     if name in ("customers", "sales", "customer_ledger"):
         ok = w["team"] and (has_perm(w, "billing") or has_perm(w, "customers") or has_perm(w, "credit"))
         return rows if ok else []
@@ -330,7 +355,7 @@ async def auth_user(request: Request) -> Response:
 
 # --------------------------------------------------------------------------- REST
 WRITE_PERM = {"products": "products", "product_variants": "products", "product_images": "products", "categories": "products",
-              "brands": "products", "settings": None, "enquiries": None, "product_reviews": None}
+              "brands": "products", "gallery_images": "gallery", "gallery_categories": "gallery", "settings": None, "enquiries": None, "product_reviews": None}
 
 
 async def rest(request: Request) -> Response:
@@ -363,12 +388,21 @@ async def rest(request: Request) -> Response:
             if table == "customers":
                 r.setdefault("is_active", True)
                 r.setdefault("customer_code", f"C{len(STATE['customers']) + 1:04d}")
+            if table == "gallery_images":
+                r.setdefault("title", ""); r.setdefault("description", ""); r.setdefault("display_order", 0); r.setdefault("is_published", False)
+                r.setdefault("is_featured", False); r.setdefault("created_at", now()); r["updated_at"] = now(); r["uploaded_by"] = w["uid"]
+                if any(x["storage_path"] == r.get("storage_path") for x in STATE[table]):
+                    return err("duplicate key value violates unique constraint", 409, "23505")
+            if table == "gallery_categories":
+                r.setdefault("is_active", True); r.setdefault("is_default", False); r.setdefault("sort_order", 100); r.setdefault("created_at", now()); r["updated_at"] = now()
             if table == "categories":  # column defaults of the real table
                 r.setdefault("is_active", True)
                 r.setdefault("icon", "package")
                 r.setdefault("sort_order", 100)
             STATE[table].append(r)
         await emit(table, "INSERT")
+        if table.startswith("gallery_"):
+            await bump_gallery()
         return JSONResponse(rows, status_code=201)
     if request.method == "PATCH":
         body = await request.json()
@@ -378,12 +412,20 @@ async def rest(request: Request) -> Response:
                 r.update(body)
                 changed.append(r)
         await signal_if_hidden(table, changed, body)
+        if table.startswith("gallery_"):
+            for r in changed:
+                r["updated_at"] = now()
+            await bump_gallery()
         await emit(table, "UPDATE")
         return JSONResponse(copy.deepcopy(changed))
     if request.method == "DELETE":
         gone = [r for r in STATE[table] if all(match(r, k, c) for k, c in params.items() if k != "select")]
+        if table == "gallery_categories" and any(i["category_id"] == r["id"] for r in gone for i in STATE["gallery_images"]):
+            return err("update or delete on table violates foreign key constraint", 409, "23503")
         STATE[table] = [r for r in STATE[table] if r not in gone]
         await emit(table, "DELETE")
+        if table.startswith("gallery_"):
+            await bump_gallery()
         return JSONResponse(gone)
     return err("unsupported", 405)
 
@@ -604,7 +646,7 @@ async def rpc_list_team(w: dict, a: dict) -> Response:
         email = next((e for e, (_, u) in USERS.items() if u == p["id"]), "")
         base = {"user_id": p["id"], "full_name": p["full_name"], "login_id": email.split("@")[0].replace(".", " ") if w["owner"] else "",
                 "role": p["role"], "is_active": p["is_active"]}
-        for k in ("products", "stock", "billing", "customers", "purchases", "credit"):
+        for k in PERM_KEYS:
             base[f"can_{k}"] = bool(s.get(f"can_{k}")) if w["owner"] else False
         out.append(base)
     return JSONResponse(out)
@@ -634,7 +676,7 @@ async def rpc_create_staff(w: dict, a: dict) -> Response:
     USERS[email] = (a["p_password"], uid)
     perms = a.get("p_perms") or {}
     STATE["profiles"].append({"id": uid, "role": "staff", "full_name": name, "is_active": True})
-    STATE["staff"].append({"user_id": uid, **{f"can_{k}": bool(perms.get(k)) for k in ("products", "stock", "billing", "customers", "purchases", "credit")}})
+    STATE["staff"].append({"user_id": uid, **{f"can_{k}": bool(perms.get(k)) for k in PERM_KEYS}})
     return JSONResponse(uid)
 
 
@@ -645,7 +687,7 @@ async def rpc_set_staff_permissions(w: dict, a: dict) -> Response:
     if not row:
         return err("staff_not_found")
     for k, v in (a.get("p_perms") or {}).items():
-        if k in ("products", "stock", "billing", "customers", "purchases", "credit"):
+        if k in PERM_KEYS:
             row[f"can_{k}"] = bool(v)
     return JSONResponse(None)
 
@@ -829,6 +871,608 @@ async def rpc_cancel_sale(w: dict, a: dict) -> Response:
     return JSONResponse(None)
 
 
+async def rpc_save_shop_location(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    lat, lng = a.get("p_latitude"), a.get("p_longitude")
+    if (lat is None) != (lng is None):
+        return err("invalid_coordinates")
+    if lat is not None and (not -90 <= float(lat) <= 90 or not -180 <= float(lng) <= 180):
+        return err("invalid_coordinates")
+    row = STATE["shop_settings"][0]
+    row.update(address=str(a.get("p_address") or "").strip()[:400], latitude=None if lat is None else round(float(lat), 6),
+               longitude=None if lng is None else round(float(lng), 6), place_id=(a.get("p_place_id") or None), updated_at=now())
+    for k, v in (("shop_lat", lat), ("shop_lng", lng)):
+        val = "" if v is None else str(round(float(v), 6))
+        cur = next((r for r in STATE["settings"] if r["key"] == k), None)
+        if cur:
+            cur.update(value=val, is_public=True)
+        else:
+            STATE["settings"].append({"key": k, "value": val, "is_public": True})
+    await emit("shop_settings", "UPDATE")
+    return JSONResponse(dict(row))
+
+
+# --------------------------------------------------------------------------- invoices, payments, invoice settings
+ONLINE_TYPES = ("upi", "google_pay", "phonepe", "paytm", "bank_transfer", "other")
+UTR_RE = re.compile(r"[A-Z0-9][A-Z0-9/-]{5,34}")
+IST = timezone(timedelta(hours=5, minutes=30))
+SIGNED: dict[str, str] = {}
+
+
+def today_ist() -> str:
+    return datetime.now(IST).date().isoformat()
+
+
+def fnum(d) -> float:
+    return float(Decimal(str(d)))
+
+
+def actor(w: dict) -> str:
+    p = next((x for x in STATE["profiles"] if x["id"] == w["uid"]), {})
+    return p.get("full_name") or ""
+
+
+def audit(inv_id: str, action: str, w: dict, changes: dict | None = None, reason: str = "") -> None:
+    STATE["invoice_audit"].append({"id": len(STATE["invoice_audit"]) + 100, "invoice_id": inv_id, "action": action, "reason": reason,
+                                   "changes": changes or {}, "actor_id": w["uid"], "actor_name": actor(w), "created_at": now()})
+
+
+def parse_payment(p: dict | None, due: Decimal | None, *, ignore_record: str = "") -> dict | Response:
+    """Same checks (and error codes) as the database function."""
+    p = p or {}
+    try:
+        cash, online = money(p.get("cash_amount") or 0), money(p.get("online_amount") or 0)
+    except Exception:  # noqa: BLE001
+        return err("invalid_payment")
+    if cash < 0 or online < 0:
+        return err("invalid_payment")
+    typ, utr = p.get("online_type"), str(p.get("utr") or "").strip().upper()
+    if online > 0:
+        if typ not in ONLINE_TYPES:
+            return err("online_type_required")
+        if not utr:
+            return err("utr_required")
+        if not UTR_RE.fullmatch(utr):
+            return err("invalid_utr")
+        if any(r for r in STATE["payment_records"] if r["status"] == "active" and r["utr"] == utr and r["id"] != ignore_record):
+            return err("duplicate_utr")
+    else:
+        typ, utr = None, ""
+    date = str(p.get("payment_date") or today_ist())
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or date > today_ist() or date < "2020-01-01":
+        return err("invalid_payment_date")
+    if due is not None and cash + online > due:
+        return err("overpayment")
+    return {"cash": cash, "online": online, "type": typ, "utr": utr, "date": date, "note": str(p.get("note") or "").strip()[:300]}
+
+
+def new_record(inv: dict, pay: dict, w: dict, *, request_id=None, corrects=None) -> dict:
+    STATE.setdefault("_seq", {"rcp": 0, "inv": 0})
+    STATE["_seq"]["rcp"] += 1
+    rec = {"id": str(uuid.uuid4()), "invoice_id": inv["id"], "receipt_no": f"RCP-{datetime.now(IST).year}-{STATE['_seq']['rcp']:05d}",
+           "cash_amount": fnum(pay["cash"]), "online_amount": fnum(pay["online"]), "total_amount": fnum(pay["cash"] + pay["online"]),
+           "online_type": pay["type"], "utr": pay["utr"], "note": pay["note"], "payment_date": pay["date"], "paid_at": now(),
+           "status": "active", "voided_at": None, "voided_by": None, "void_reason": None, "request_id": request_id,
+           "created_at": now(), "created_by": w["uid"], "created_by_name": actor(w), "corrects_record_id": corrects}
+    STATE["payment_records"].append(rec)
+    return rec
+
+
+def recompute(inv: dict) -> None:
+    act = [r for r in STATE["payment_records"] if r["invoice_id"] == inv["id"] and r["status"] == "active"]
+    paid = sum((money(r["total_amount"]) for r in act), Decimal(0))
+    cash = sum((money(r["cash_amount"]) for r in act), Decimal(0))
+    online = sum((money(r["online_amount"]) for r in act), Decimal(0))
+    bal = money(inv["grand_total"]) - paid
+    inv.update(paid_amount=fnum(paid), balance_amount=fnum(bal), updated_at=now(),
+               payment_status="paid" if bal <= 0 else ("partial" if paid > 0 else "unpaid"),
+               payment_method="mixed" if cash > 0 and online > 0 else ("cash" if cash > 0 else ("online" if online > 0 else "credit")))
+
+
+def ledger(cust, kind: str, amount: float, inv_id: str, request_id=None) -> None:
+    if cust:
+        STATE["customer_ledger"].append({"customer_id": cust, "entry_type": kind, "amount": amount, "sale_id": inv_id, "request_id": request_id})
+
+
+async def rpc_get_invoice_settings(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    return JSONResponse(copy.deepcopy(STATE["invoice_settings"][0]))
+
+
+async def rpc_save_invoice_settings(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    d = a.get("p_data")
+    if not isinstance(d, dict):
+        return err("invalid_settings")
+    row = STATE["invoice_settings"][0]
+    for k in ("shop_name", "shop_phone", "shop_address", "gstin", "invoice_prefix", "payment_details", "terms", "thank_you", "signature_label"):
+        if k in d and (str(d[k]).strip() or k in ("shop_phone", "shop_address", "gstin", "payment_details", "terms", "thank_you")):
+            row[k] = str(d[k]).strip().upper() if k in ("gstin", "invoice_prefix") else str(d[k]).strip()
+    for k in ("gst_enabled", "price_includes_tax", "round_off"):
+        if k in d:
+            row[k] = bool(d[k])
+    row["updated_at"] = now()
+    return JSONResponse(copy.deepcopy(row))
+
+
+async def rpc_create_invoice(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    key = a.get("p_idempotency_key")
+    prev = next((x for x in STATE["invoices"] if x.get("idempotency_key") == key), None)
+    if prev:
+        return JSONResponse({"invoice_id": prev["id"], "invoice_no": prev["invoice_no"], "total": prev["grand_total"], "paid": prev["paid_amount"],
+                             "credit": prev["balance_amount"], "duplicate": True})
+    items = a.get("p_items") or []
+    if not items:
+        return err("invalid_items")
+    cust_id = a.get("p_customer_id")
+    cust = next((c for c in STATE["customers"] if c["id"] == cust_id and c.get("is_active", True)), None) if cust_id else None
+    if cust_id and not cust:
+        return err("customer_not_found")
+    st = STATE["invoice_settings"][0]
+    lines, subtotal, disc_total = [], Decimal(0), Decimal(0)
+    for n, it in enumerate(items, 1):
+        q = Decimal(str(it.get("quantity") or 0))
+        if q <= 0 or q != q.quantize(Decimal("0.001")):
+            return err("invalid_item")
+        v = next((x for x in STATE["product_variants"] if x["id"] == it.get("variant_id") and x["is_active"]), None)
+        if not v:
+            return err("item_not_available")
+        prod = next(x for x in STATE["products"] if x["id"] == v["product_id"])
+        rate = (Decimal(str(v["selling_price"])) * (1 - Decimal(str(v["discount_percent"])) / 100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        disc = money(it.get("discount_amount") or 0)
+        gross = (rate * q).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if disc < 0 or disc > gross:
+            return err("invalid_discount")
+        if disc > 0 and not has_perm(w, "discount"):
+            return err("permission_denied: discount", 403, "42501")
+        lines.append({"id": str(uuid.uuid4()), "line_no": n, "variant_id": v["id"], "product_name": prod["name"], "variant_label": v["label"],
+                      "hsn_code": "", "unit": v.get("unit") or "piece", "quantity": float(q), "rate": fnum(rate), "discount_amount": fnum(disc),
+                      "taxable_amount": fnum(gross - disc), "tax_rate": 0.0, "tax_amount": 0.0, "line_total": fnum(gross - disc), "_q": q})
+        subtotal += gross
+        disc_total += disc
+    net = subtotal - disc_total
+    grand = net.quantize(Decimal(1), rounding=ROUND_HALF_UP) if st["round_off"] else net
+    round_off = grand - net
+    pay = parse_payment(a.get("p_payment"), grand)
+    if isinstance(pay, Response):
+        return pay
+    paid = pay["cash"] + pay["online"]
+    credit = grand - paid
+    if credit > 0 and not cust:
+        return err("customer_required_for_credit")
+    if credit > 0 and not has_perm(w, "credit"):
+        return err("permission_denied: credit", 403, "42501")
+    need: dict[str, Decimal] = {}
+    for ln in lines:
+        need[ln["variant_id"]] = need.get(ln["variant_id"], Decimal(0)) + ln["_q"]
+    for vid, q in need.items():
+        if Decimal(str(qty_of(vid))) < q:
+            return err("insufficient_unexpired_stock")
+    STATE.setdefault("_seq", {"rcp": 0, "inv": 0})
+    STATE["_seq"]["inv"] += 1
+    inv_id = str(uuid.uuid4())
+    year = datetime.now(IST).year
+    inv_no = f"{st['invoice_prefix']}-{year}-{STATE['_seq']['inv']:04d}"
+    name = (a.get("p_customer_name") or "").strip() or (cust["name"] if cust else "")
+    phone = (a.get("p_customer_phone") or "").strip() or ((cust or {}).get("phone") or "")
+    inv = {"id": inv_id, "invoice_no": inv_no, "invoice_date": now(), "status": "issued", "sale_id": str(uuid.uuid4()), "revision": 0,
+           "idempotency_key": key, "customer_id": cust_id, "customer_name": name, "customer_phone": phone,
+           "customer_address": (a.get("p_customer_address") or "").strip(), "notes": (a.get("p_notes") or "").strip(), "terms": st["terms"],
+           "subtotal": fnum(subtotal), "discount_total": fnum(disc_total), "taxable_total": fnum(net), "tax_total": 0.0, "round_off": fnum(round_off),
+           "grand_total": fnum(grand), "paid_amount": 0.0, "balance_amount": fnum(grand), "payment_status": "unpaid", "payment_method": "credit",
+           "payment_details": st["payment_details"], "shop_name": st["shop_name"], "shop_phone": st["shop_phone"], "shop_address": st["shop_address"],
+           "shop_gstin": st["gstin"], "gst_enabled": st["gst_enabled"], "price_includes_tax": st["price_includes_tax"], "thank_you": st["thank_you"],
+           "signature_label": st["signature_label"], "created_by": w["uid"], "created_by_name": actor(w), "created_at": now(), "updated_at": now(),
+           "cancelled_at": None, "cancelled_by": None, "cancel_reason": None, "corrects_invoice_id": a.get("p_corrects_invoice_id"),
+           "replaced_by_invoice_id": None, "_lines": [(ln["variant_id"], ln["quantity"]) for ln in lines]}
+    STATE["invoices"].append(inv)
+    for ln in lines:
+        ln.pop("_q")
+        STATE["invoice_items"].append({**ln, "invoice_id": inv_id})
+    for vid, q in need.items():
+        cur = qty_of(vid)
+        await set_qty(vid, cur - float(q))
+        push_movement(vid, -float(q), cur - float(q), "sale", inv_no, w["uid"])
+    ledger(cust_id, "sale", fnum(grand), inv_id)
+    if paid > 0:
+        rec = new_record(inv, pay, w)
+        ledger(cust_id, "payment", -fnum(paid), inv_id)
+        recompute(inv)
+        _ = rec
+    audit(inv_id, "issued", w, {"items": len(lines), "grand_total": fnum(grand), "paid": fnum(paid), "cash": fnum(pay["cash"]), "online": fnum(pay["online"])})
+    return JSONResponse({"invoice_id": inv_id, "invoice_no": inv_no, "total": fnum(grand), "paid": fnum(paid), "credit": fnum(credit), "duplicate": False})
+
+
+def public_invoice(inv: dict) -> dict:
+    out = {k: v for k, v in inv.items() if not k.startswith("_") and k != "idempotency_key"}
+    prev = next((x for x in STATE["invoices"] if x["id"] == inv.get("corrects_invoice_id")), None)
+    nxt = next((x for x in STATE["invoices"] if x["id"] == inv.get("replaced_by_invoice_id")), None)
+    out.update(corrects_invoice_no=prev["invoice_no"] if prev else None, replaced_by_invoice_no=nxt["invoice_no"] if nxt else None)
+    return out
+
+
+async def rpc_get_invoice(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    inv = next((x for x in STATE["invoices"] if x["id"] == a.get("p_invoice_id")), None)
+    if not inv:
+        return err("invoice_not_found")
+    return JSONResponse(copy.deepcopy({
+        "invoice": public_invoice(inv),
+        "items": sorted((x for x in STATE["invoice_items"] if x["invoice_id"] == inv["id"]), key=lambda x: x["line_no"]),
+        "payments": sorted((x for x in STATE["payment_records"] if x["invoice_id"] == inv["id"]), key=lambda x: x["paid_at"]),
+        "audit": [x for x in STATE["invoice_audit"] if x["invoice_id"] == inv["id"]]}))
+
+
+def ist_date(ts: str) -> str:
+    return datetime.fromisoformat(ts).astimezone(IST).date().isoformat()
+
+
+async def rpc_list_invoices(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    st = a.get("p_status") or ""
+    if st not in ("", "issued", "cancelled", "paid", "partial", "unpaid"):
+        return err("invalid_status")
+    q = (a.get("p_search") or "").strip().lower()
+    rows = []
+    for i in STATE["invoices"]:
+        if q and not any(q in str(i.get(k) or "").lower() for k in ("invoice_no", "customer_name", "customer_phone")):
+            continue
+        if a.get("p_from") and ist_date(i["invoice_date"]) < a["p_from"]:
+            continue
+        if a.get("p_to") and ist_date(i["invoice_date"]) > a["p_to"]:
+            continue
+        if a.get("p_customer") and i["customer_id"] != a["p_customer"]:
+            continue
+        if st in ("issued", "cancelled") and i["status"] != st:
+            continue
+        if st in ("paid", "partial", "unpaid") and not (i["status"] == "issued" and i["payment_status"] == st):
+            continue
+        rows.append(i)
+    rows.sort(key=lambda i: (i["invoice_date"], i["invoice_no"]), reverse=True)
+    total = len(rows)
+    lim, off = max(1, min(int(a.get("p_limit") or 50), 200)), max(0, int(a.get("p_offset") or 0))
+    keys = ("id", "invoice_no", "invoice_date", "customer_id", "customer_name", "customer_phone", "grand_total", "paid_amount", "balance_amount",
+            "payment_status", "payment_method", "status", "created_by_name")
+    out = [{**{k: i[k] for k in keys}, "items_count": len([x for x in STATE["invoice_items"] if x["invoice_id"] == i["id"]]), "total_count": total}
+           for i in rows[off: off + lim]]
+    return JSONResponse(out)
+
+
+def method_ok(r: dict, m: str) -> bool:
+    return (not m or (m == "cash" and r["online_amount"] == 0) or (m == "online" and r["cash_amount"] == 0)
+            or (m == "both" and r["cash_amount"] > 0 and r["online_amount"] > 0))
+
+
+async def rpc_list_payments(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    m, ot, st = a.get("p_method") or "", a.get("p_online_type") or "", a.get("p_status") or ""
+    if m not in ("", "cash", "online", "both") or st not in ("", "active", "voided") or ot not in ("",) + ONLINE_TYPES:
+        return err("invalid_method")
+    q = (a.get("p_search") or "").strip().lower()
+    rows = []
+    for r in STATE["payment_records"]:
+        i = next(x for x in STATE["invoices"] if x["id"] == r["invoice_id"])
+        hay = " ".join(str(x or "") for x in (r["receipt_no"], i["invoice_no"], i["customer_name"], i["customer_phone"], r["utr"], r["note"])).lower()
+        if q and q not in hay:
+            continue
+        if (a.get("p_from") and r["payment_date"] < a["p_from"]) or (a.get("p_to") and r["payment_date"] > a["p_to"]):
+            continue
+        if not method_ok(r, m) or (ot and r["online_type"] != ot) or (st and r["status"] != st):
+            continue
+        rows.append((r, i))
+    rows.sort(key=lambda t: (t[0]["paid_at"], t[0]["receipt_no"]), reverse=True)
+    total = len(rows)
+    lim, off = max(1, min(int(a.get("p_limit") or 50), 200)), max(0, int(a.get("p_offset") or 0))
+    out = [{"id": r["id"], "receipt_no": r["receipt_no"], "invoice_id": i["id"], "invoice_no": i["invoice_no"], "invoice_status": i["status"],
+            "customer_name": i["customer_name"], "customer_phone": i["customer_phone"], "cash_amount": r["cash_amount"],
+            "online_amount": r["online_amount"], "total_amount": r["total_amount"], "online_type": r["online_type"], "utr": r["utr"],
+            "payment_date": r["payment_date"], "paid_at": r["paid_at"], "received_by": r["created_by_name"], "note": r["note"],
+            "status": r["status"], "total_count": total} for r, i in rows[off: off + lim]]
+    return JSONResponse(out)
+
+
+async def rpc_payment_summary(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    m = a.get("p_method") or ""
+    if m not in ("", "cash", "online", "both"):
+        return err("invalid_method")
+    today = datetime.now(IST).date()
+    frm = date.fromisoformat(a["p_from"]) if a.get("p_from") else today - timedelta(days=29)
+    to = date.fromisoformat(a["p_to"]) if a.get("p_to") else today
+    if frm > to or (to - frm).days > 400:
+        return err("invalid_range")
+    live = [r for r in STATE["payment_records"] if r["status"] == "active"
+            and next(x for x in STATE["invoices"] if x["id"] == r["invoice_id"])["status"] == "issued"]
+
+    def tot(rs, **extra):
+        return {**extra, "cash": sum(r["cash_amount"] for r in rs), "online": sum(r["online_amount"] for r in rs),
+                "total": sum(r["total_amount"] for r in rs), "count": len(rs)}
+
+    in_range = [r for r in live if frm.isoformat() <= r["payment_date"] <= to.isoformat() and method_ok(r, m)]
+    daily = []
+    d = frm
+    while d <= to:
+        day = [r for r in in_range if r["payment_date"] == d.isoformat()]
+        daily.append({"date": d.isoformat(), "cash": sum(r["cash_amount"] for r in day), "online": sum(r["online_amount"] for r in day)})
+        d += timedelta(days=1)
+    types: dict[str, list] = {}
+    for r in in_range:
+        if r["cash_amount"] > 0:
+            t = types.setdefault("cash", [0.0, 0])
+            t[0] += r["cash_amount"]; t[1] += 1
+        if r["online_amount"] > 0:
+            t = types.setdefault(r["online_type"], [0.0, 0])
+            t[0] += r["online_amount"]; t[1] += 1
+    owing = [i for i in STATE["invoices"] if i["status"] == "issued" and i["balance_amount"] > 0]
+    return JSONResponse({
+        "today": tot([r for r in live if r["payment_date"] == today.isoformat()]),
+        "month": tot([r for r in live if today.replace(day=1).isoformat() <= r["payment_date"] <= today.isoformat()]),
+        "range": tot(in_range, **{"from": frm.isoformat(), "to": to.isoformat()}), "daily": daily,
+        "by_type": [{"type": k, "amount": v[0], "count": v[1]} for k, v in sorted(types.items(), key=lambda kv: -kv[1][0])],
+        "outstanding": sum(i["balance_amount"] for i in owing), "outstanding_count": len(owing)})
+
+
+async def rpc_get_payment_record(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    r = next((x for x in STATE["payment_records"] if x["id"] == a.get("p_record_id")), None)
+    if not r:
+        return err("payment_not_found")
+    i = next(x for x in STATE["invoices"] if x["id"] == r["invoice_id"])
+    old = next((x for x in STATE["payment_records"] if x["id"] == r.get("corrects_record_id")), None)
+    new = next((x for x in STATE["payment_records"] if x.get("corrects_record_id") == r["id"]), None)
+    return JSONResponse(copy.deepcopy({
+        "record": {**r, "corrects_receipt_no": old["receipt_no"] if old else None, "replaced_by_receipt_no": new["receipt_no"] if new else None},
+        "invoice": {k: i[k] for k in ("id", "status", "invoice_no", "grand_total", "paid_amount", "customer_name", "balance_amount", "customer_phone", "payment_status")},
+        "audit": [x for x in STATE["invoice_audit"] if x["invoice_id"] == i["id"] and r["id"] in [(x["changes"] or {}).get(k) for k in ("record_id", "old_record_id", "new_record_id")]]}))
+
+
+async def rpc_record_invoice_payment(w: dict, a: dict) -> Response:
+    if not has_perm(w, "credit"):
+        return err("permission_denied: credit", 403, "42501")
+    rid = a.get("p_request_id")
+    if rid:
+        ex = next((r for r in STATE["payment_records"] if r.get("request_id") == rid), None)
+        if ex:
+            inv = next(x for x in STATE["invoices"] if x["id"] == ex["invoice_id"])
+            return JSONResponse({"duplicate": True, "record_id": ex["id"], "receipt_no": ex["receipt_no"], "balance_after": inv["balance_amount"]})
+    inv = next((x for x in STATE["invoices"] if x["id"] == a.get("p_invoice_id")), None)
+    if not inv:
+        return err("invoice_not_found")
+    if inv["status"] != "issued":
+        return err("invoice_cancelled")
+    pay = parse_payment(a.get("p_payment"), money(inv["balance_amount"]))
+    if isinstance(pay, Response):
+        return pay
+    if pay["cash"] + pay["online"] <= 0:
+        return err("invalid_payment")
+    rec = new_record(inv, pay, w, request_id=rid)
+    recompute(inv)
+    ledger(inv["customer_id"], "payment", -rec["total_amount"], inv["id"])
+    audit(inv["id"], "payment", w, {"cash": rec["cash_amount"], "online": rec["online_amount"], "online_type": rec["online_type"], "utr": rec["utr"],
+                                    "record_id": rec["id"], "receipt_no": rec["receipt_no"]})
+    return JSONResponse({"duplicate": False, "record_id": rec["id"], "receipt_no": rec["receipt_no"], "balance_after": inv["balance_amount"]})
+
+
+def reason_ok(a: dict) -> bool:
+    return len((a.get("p_reason") or "").strip()) >= 3
+
+
+async def rpc_void_payment_record(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    if not reason_ok(a):
+        return err("reason_required")
+    r = next((x for x in STATE["payment_records"] if x["id"] == a.get("p_record_id")), None)
+    if not r:
+        return err("payment_not_found")
+    if r["status"] != "active":
+        return err("payment_voided")
+    inv = next(x for x in STATE["invoices"] if x["id"] == r["invoice_id"])
+    r.update(status="voided", voided_at=now(), voided_by=w["uid"], void_reason=a["p_reason"].strip())
+    recompute(inv)
+    ledger(inv["customer_id"], "payment_void", r["total_amount"], inv["id"])
+    audit(inv["id"], "payment_voided", w, {"record_id": r["id"], "receipt_no": r["receipt_no"], "total": r["total_amount"]}, a["p_reason"].strip())
+    return JSONResponse({"status": "voided", "record_id": r["id"], "receipt_no": r["receipt_no"]})
+
+
+async def rpc_correct_payment_record(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    if not reason_ok(a):
+        return err("reason_required")
+    r = next((x for x in STATE["payment_records"] if x["id"] == a.get("p_record_id")), None)
+    if not r:
+        return err("payment_not_found")
+    if r["status"] != "active":
+        return err("payment_voided")
+    inv = next(x for x in STATE["invoices"] if x["id"] == r["invoice_id"])
+    if inv["status"] != "issued":
+        return err("invoice_cancelled")
+    pay = parse_payment(a.get("p_payment"), money(inv["balance_amount"]) + money(r["total_amount"]), ignore_record=r["id"])
+    if isinstance(pay, Response):
+        return pay
+    if pay["cash"] + pay["online"] <= 0:
+        return err("invalid_payment")
+    r.update(status="voided", voided_at=now(), voided_by=w["uid"], void_reason=a["p_reason"].strip())
+    new = new_record(inv, pay, w, corrects=r["id"])
+    recompute(inv)
+    ledger(inv["customer_id"], "payment_void", r["total_amount"], inv["id"])
+    ledger(inv["customer_id"], "payment", -new["total_amount"], inv["id"])
+    audit(inv["id"], "payment_corrected", w, {"old_record_id": r["id"], "old_receipt_no": r["receipt_no"], "new_record_id": new["id"], "new_receipt_no": new["receipt_no"],
+                                              "old": {"cash": r["cash_amount"], "online": r["online_amount"], "utr": r["utr"]},
+                                              "new": {"cash": new["cash_amount"], "online": new["online_amount"], "utr": new["utr"]}}, a["p_reason"].strip())
+    return JSONResponse({"status": "active", "record_id": new["id"], "receipt_no": new["receipt_no"]})
+
+
+async def rpc_update_invoice_details(w: dict, a: dict) -> Response:
+    if not has_perm(w, "edit_invoice"):
+        return err("permission_denied: edit_invoice", 403, "42501")
+    if not reason_ok(a):
+        return err("reason_required")
+    inv = next((x for x in STATE["invoices"] if x["id"] == a.get("p_invoice_id")), None)
+    if not inv:
+        return err("invoice_not_found")
+    if inv["status"] != "issued":
+        return err("invoice_cancelled")
+    diff = {}
+    for k, v in (a.get("p_changes") or {}).items():
+        v = str(v or "").strip()
+        if k == "customer_name" and not 1 <= len(v) <= 120:
+            return err("invalid_name")
+        if k == "customer_phone" and v and not re.fullmatch(r"[6-9][0-9]{9}", v):
+            return err("invalid_phone")
+        if k not in ("customer_name", "customer_phone", "customer_address", "notes"):
+            return err("invalid_field")
+        if v != (inv.get(k) or ""):
+            diff[k] = {"old": inv.get(k) or "", "new": v}
+    if not diff:
+        return err("no_changes")
+    inv.update({k: v["new"] for k, v in diff.items()}, revision=inv["revision"] + 1, updated_at=now())
+    audit(inv["id"], "edited", w, diff, a["p_reason"].strip())
+    return JSONResponse({"invoice_id": inv["id"], "revision": inv["revision"]})
+
+
+async def rpc_cancel_invoice(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    if not reason_ok(a):
+        return err("reason_required")
+    inv = next((x for x in STATE["invoices"] if x["id"] == a.get("p_invoice_id")), None)
+    if not inv:
+        return err("invoice_not_found")
+    if inv["status"] != "issued":
+        return err("already_cancelled")
+    inv.update(status="cancelled", cancelled_at=now(), cancelled_by=w["uid"], cancel_reason=a["p_reason"].strip(), updated_at=now())
+    for vid, q in inv["_lines"]:
+        cur = qty_of(vid)
+        await set_qty(vid, cur + q)
+        push_movement(vid, q, cur + q, "sale_return", inv["invoice_no"], w["uid"])
+    STATE["customer_ledger"] = [l for l in STATE["customer_ledger"] if l.get("sale_id") != inv["id"]]
+    audit(inv["id"], "cancelled", w, {}, a["p_reason"].strip())
+    return JSONResponse({"invoice_id": inv["id"], "status": "cancelled"})
+
+
+async def rpc_receive_customer_payment(w: dict, a: dict) -> Response:
+    if not has_perm(w, "credit"):
+        return err("permission_denied: credit", 403, "42501")
+    cid = a.get("p_customer_id")
+    if not any(c["id"] == cid for c in STATE["customers"]):
+        return err("customer_not_found")
+    rid = a.get("p_request_id")
+    if rid and any(r.get("request_id") == rid for r in STATE["payment_records"]):
+        return JSONResponse({"duplicate": True, "balance_after": balance_of(cid)})
+    due = money(balance_of(cid))
+    pay = parse_payment(a.get("p_payment"), due)
+    if isinstance(pay, Response):
+        return pay
+    cash, online = pay["cash"], pay["online"]
+    if cash + online <= 0:
+        return err("invalid_payment")
+    owing = sorted((i for i in STATE["invoices"] if i["customer_id"] == cid and i["status"] == "issued" and i["balance_amount"] > 0),
+                   key=lambda i: i["invoice_date"])
+    first = True
+    for inv in owing:
+        if cash + online <= 0:
+            break
+        take = min(money(inv["balance_amount"]), cash + online)
+        c = min(cash, take)
+        o = take - c
+        cash -= c
+        online -= o
+        part = {**pay, "cash": c, "online": o, "type": pay["type"] if o > 0 else None, "utr": pay["utr"] if o > 0 else ""}
+        rec = new_record(inv, part, w, request_id=rid if first else None)
+        first = False
+        recompute(inv)
+        ledger(cid, "payment", -rec["total_amount"], inv["id"])
+        audit(inv["id"], "payment", w, {"cash": rec["cash_amount"], "online": rec["online_amount"], "online_type": rec["online_type"], "utr": rec["utr"],
+                                        "record_id": rec["id"], "receipt_no": rec["receipt_no"]})
+    return JSONResponse({"duplicate": False, "balance_after": balance_of(cid)})
+
+
+# --------------------------------------------------------------------------- gallery
+async def bump_gallery() -> None:
+    STATE["gallery_signal"][0]["changed_at"] = now()
+    await emit("gallery_signal", "UPDATE")
+
+
+async def rpc_reorder_gallery(w: dict, a: dict) -> Response:
+    if not has_perm(w, "gallery"):
+        return err("permission_denied: gallery", 403, "42501")
+    ids = a.get("p_ids") or []
+    if not ids or len(ids) > 2000:
+        return err("invalid_order")
+    for n, pid in enumerate(ids, 1):
+        for r in STATE["gallery_images"]:
+            if r["id"] == pid:
+                r["display_order"] = n
+    await bump_gallery()
+    return JSONResponse(None)
+
+
+def published_paths() -> set[str]:
+    live_cats = {c["id"] for c in STATE["gallery_categories"] if c["is_active"]}
+    out: set[str] = set()
+    for r in STATE["gallery_images"]:
+        if r["is_published"] and r["category_id"] in live_cats:
+            out |= {r["storage_path"], r["thumb_path"]}
+    return out
+
+
+async def gal_upload(request: Request) -> Response:
+    w = who(request)
+    path = request.path_params["path"]
+    if not has_perm(w, "gallery") or not path.startswith("gallery/"):
+        return JSONResponse({"error": "Unauthorized", "message": "new row violates row-level security policy"}, status_code=403)
+    key = f"mas-gallery/{path}"
+    if key in STORAGE:
+        return JSONResponse({"error": "Duplicate", "message": "The resource already exists"}, status_code=409)
+    STORAGE[key] = (await request.body(), request.headers.get("content-type", "application/octet-stream"))
+    return JSONResponse({"Key": key})
+
+
+async def gal_remove(request: Request) -> Response:
+    w = who(request)
+    if not has_perm(w, "gallery"):
+        return JSONResponse({"message": "denied"}, status_code=403)
+    for p in (await request.json()).get("prefixes", []):
+        STORAGE.pop(f"mas-gallery/{p}", None)
+    return JSONResponse([])
+
+
+async def gal_sign(request: Request) -> Response:
+    w = who(request)
+    body = await request.json()
+    pub = published_paths()
+    out = []
+    for p in body.get("paths", []):
+        key = f"mas-gallery/{p}"
+        if key in STORAGE and (has_perm(w, "gallery") or p in pub):
+            tok = uuid.uuid4().hex
+            SIGNED[tok] = key
+            out.append({"path": p, "signedURL": f"/object/sign/mas-gallery/{p}?token={tok}", "error": None})
+        else:
+            out.append({"path": p, "signedURL": None, "error": "Object not found"})
+    return JSONResponse(out)
+
+
+async def gal_signed_get(request: Request) -> Response:
+    key = f"mas-gallery/{request.path_params['path']}"
+    if SIGNED.get(request.query_params.get("token", "")) != key or key not in STORAGE:
+        return JSONResponse({"error": "InvalidJWT"}, status_code=400)
+    data, ctype = STORAGE[key]
+    return Response(data, media_type=ctype, headers={"Access-Control-Allow-Origin": "*"})
+
+
 async def rpc(request: Request) -> Response:
     name = request.path_params["name"]
     w = who(request)
@@ -841,6 +1485,13 @@ async def rpc(request: Request) -> Response:
         "reset_staff_password": rpc_reset_staff_password, "save_settings": rpc_save_settings,
         "list_customers": rpc_list_customers, "create_sale": rpc_create_sale,
         "record_customer_payment": rpc_record_customer_payment, "cancel_sale": rpc_cancel_sale,
+        "save_shop_location": rpc_save_shop_location,
+        "get_invoice_settings": rpc_get_invoice_settings, "save_invoice_settings": rpc_save_invoice_settings, "create_invoice": rpc_create_invoice,
+        "get_invoice": rpc_get_invoice, "list_invoices": rpc_list_invoices, "list_payments": rpc_list_payments, "payment_summary": rpc_payment_summary,
+        "get_payment_record": rpc_get_payment_record, "record_invoice_payment": rpc_record_invoice_payment,
+        "void_payment_record": rpc_void_payment_record, "correct_payment_record": rpc_correct_payment_record,
+        "update_invoice_details": rpc_update_invoice_details, "cancel_invoice": rpc_cancel_invoice,
+        "receive_customer_payment": rpc_receive_customer_payment, "reorder_gallery": rpc_reorder_gallery,
     }
     if name in table:
         return await table[name](w, a)
@@ -886,7 +1537,7 @@ async def storage_remove(request: Request) -> Response:
 async def control(request: Request) -> Response:
     name = request.path_params["name"]
     if name == "reset":
-        reset(); STORAGE.clear(); CALLS.clear(); TOKENS.clear(); REFRESH.clear()
+        reset(); STORAGE.clear(); CALLS.clear(); TOKENS.clear(); REFRESH.clear(); SIGNED.clear()
         return JSONResponse({"ok": True})
     if name == "ws_drop":
         for s in list(SOCKETS):
@@ -941,6 +1592,10 @@ app = Starlette(
         Route("/storage/v1/object/shop-images/{path:path}", storage_upload, methods=["POST"]),
         Route("/storage/v1/object/shop-images", storage_remove, methods=["DELETE"]),
         Route("/storage/v1/object/public/shop-images/{path:path}", storage_public, methods=["GET"]),
+        Route("/storage/v1/object/sign/mas-gallery/{path:path}", gal_signed_get, methods=["GET"]),
+        Route("/storage/v1/object/sign/mas-gallery", gal_sign, methods=["POST"]),
+        Route("/storage/v1/object/mas-gallery/{path:path}", gal_upload, methods=["POST"]),
+        Route("/storage/v1/object/mas-gallery", gal_remove, methods=["DELETE"]),
         WebSocketRoute("/realtime/v1/websocket", realtime),
         Route("/__{name}", control, methods=["GET", "POST"]),
     ],

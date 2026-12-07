@@ -288,6 +288,9 @@ _T.update(_ADMIN2)
 from .i18n_admin3 import ADMIN3 as _ADMIN3  # noqa: E402
 
 _T.update(_ADMIN3)
+from .i18n_v4 import V4 as _V4  # noqa: E402
+
+_T.update(_V4)
 
 
 def text(lang: str, key: str, **values: object) -> str:

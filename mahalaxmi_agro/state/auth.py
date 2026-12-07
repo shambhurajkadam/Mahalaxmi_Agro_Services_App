@@ -11,6 +11,7 @@ from typing import Any
 import reflex as rx
 
 from .. import config, i18n, supa
+from ..config import PROFILE_REFRESH_SECONDS
 from .base import BaseState
 
 ERROR_KEYS = {
@@ -20,7 +21,8 @@ ERROR_KEYS = {
     "weak_password": "err_weak_password",
 }
 
-PERMS = ("products", "stock", "billing", "customers", "purchases", "credit")
+
+PERMS = ("products", "stock", "billing", "customers", "purchases", "credit", "gallery", "discount", "edit_invoice")
 
 
 class AuthState(BaseState):
@@ -30,6 +32,7 @@ class AuthState(BaseState):
     # Server-side only (names start with "_"): never sent to the browser.
     _access_token: str = ""
     _expires_at: float = 0.0
+    _profile_at: float = 0.0  # when role and permissions were last read from the database
 
     user_id: str = ""
     login_name: str = ""
@@ -75,6 +78,22 @@ class AuthState(BaseState):
         return self.is_owner or bool(self.perms.get("purchases"))
 
     @rx.var
+    def can_credit(self) -> bool:
+        return self.is_owner or bool(self.perms.get("credit"))
+
+    @rx.var
+    def can_gallery(self) -> bool:
+        return self.is_owner or bool(self.perms.get("gallery"))
+
+    @rx.var
+    def can_discount(self) -> bool:
+        return self.is_owner or bool(self.perms.get("discount"))
+
+    @rx.var
+    def can_edit_invoice(self) -> bool:
+        return self.is_owner or bool(self.perms.get("edit_invoice"))
+
+    @rx.var
     def display_name(self) -> str:
         return self.full_name or self.login_name
 
@@ -92,7 +111,10 @@ class AuthState(BaseState):
             (self.can_products, "products", "/admin/products", "package", t("nav_products")),
             (self.can_stock or self.can_products, "stock", "/admin/stock", "boxes", t("nav_stock")),
             (self.can_billing, "billing", "/admin/billing", "receipt", t("nav_billing")),
+            (self.can_billing, "invoices", "/admin/invoices", "file-text", t("nav_invoices")),
+            (self.can_billing, "payments", "/admin/payments", "wallet", t("nav_payments")),
             (self.can_customers, "customers", "/admin/customers", "users", t("nav_customers")),
+            (self.can_gallery, "gallery", "/admin/gallery", "images", t("nav_gallery")),
             (self.is_team, "inbox", "/admin/inbox", "bell", t("nav_inbox")),
             (self.is_owner, "staff", "/admin/staff", "user-cog", t("nav_staff")),
             (self.is_owner, "settings", "/admin/settings", "settings", t("nav_settings")),
@@ -109,6 +131,7 @@ class AuthState(BaseState):
             (self.can_stock, "/admin/stock"),
             (self.can_billing, "/admin/billing"),
             (self.can_customers, "/admin/customers"),
+            (self.can_gallery, "/admin/gallery"),
         ):
             if allowed:
                 return path
@@ -148,6 +171,7 @@ class AuthState(BaseState):
         self.full_name = ""
         self.role = ""
         self.perms = {}
+        self._profile_at = 0.0
 
     async def _ensure_token(self) -> str:
         """A valid access token, refreshed when it is about to expire ('' = signed out)."""
@@ -191,6 +215,7 @@ class AuthState(BaseState):
             )
             row = staff[0] if staff else {}
             self.perms = {p: bool(row.get(f"can_{p}")) for p in PERMS}
+        self._profile_at = time.time()
 
     async def gate(self, need: str = "team") -> str:
         """Check the signed-in person for a page. Returns 'ok', 'login' (must sign in),
@@ -201,6 +226,14 @@ class AuthState(BaseState):
                 return "login"
             if not self.role:
                 await self._load_profile()
+            elif time.time() - self._profile_at > PROFILE_REFRESH_SECONDS:
+                # The owner may have changed this person's permissions (or switched them off)
+                # since they signed in: read them again. A failed refresh keeps what is known;
+                # the database checks every action on its own anyway.
+                try:
+                    await self._load_profile()
+                except supa.SupabaseError:
+                    pass
         except supa.SupabaseError:
             return "network"
         if self.role not in ("owner", "staff"):

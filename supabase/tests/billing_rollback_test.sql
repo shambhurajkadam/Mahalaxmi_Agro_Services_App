@@ -1,3 +1,5 @@
+-- LEGACY (before migration 20261207_12): this test calls create_sale, which no role may call any more.
+-- Use payments_rollback_test.sql, which covers the invoice-based billing rules.
 -- Billing rules, checked inside ONE transaction that always rolls back (nothing is left in the database).
 -- Run it in the Supabase SQL editor. It ends with an intentional error whose text is the result:
 --   a  owner sale: total=180 dup=false stock=8

@@ -44,7 +44,7 @@ async def fetch_admin_products(token: str) -> dict[str, Any]:
     products = await supa.select(
         "products",
         {
-            "select": "id,name,name_mr,name_hi,category_id,brand_id,is_published,is_featured,image_path,updated_at",
+            "select": "id,name,name_mr,name_hi,category_id,brand_id,is_published,is_featured,image_path,updated_at,gst_rate",
             "archived_at": "is.null",
             "order": "updated_at.desc",
             "limit": 3000,

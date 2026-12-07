@@ -1,8 +1,8 @@
 """Customers: who buys from the shop, what each one owes, and payments received.
 
 Balances come from the database function `list_customers` (the sum of the customer ledger),
-and a payment is recorded by `record_customer_payment`, which checks the credit permission
-and refuses to take more than the customer owes."""
+and money received is recorded by `receive_customer_payment` (cash, online or both, with UTR), which checks the credit
+permission, refuses to take more than the customer owes and settles the oldest unpaid invoices first."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ import reflex as rx
 
 from .. import fmt, i18n, supa
 from .auth import AuthState
-from .billing import METHODS, Option
-from .common import db_error_text, num
+from .common import db_error_text
+from .payform import PaymentFormMixin
 
 
 class Cust(TypedDict):
@@ -29,7 +29,7 @@ class Cust(TypedDict):
     has_phone: bool
 
 
-class CustomersState(AuthState):
+class CustomersState(AuthState, PaymentFormMixin):
     rows: list[Cust] = []
     search: str = ""
     loading: bool = True
@@ -48,18 +48,10 @@ class CustomersState(AuthState):
     pay_customer: str = ""
     pay_name: str = ""
     pay_due: str = ""
-    pay_amount: str = ""
-    pay_method: str = "cash"
-    pay_note: str = ""
-    pay_error: str = ""
     pay_busy: bool = False
 
     _raw: list[dict[str, Any]] = []
     _pay_key: str = ""
-
-    @rx.var
-    def method_opts(self) -> list[Option]:
-        return [Option(id=m, name=i18n.text(self.language, f"pay_{m}")) for m in METHODS]
 
     @rx.var
     def can_take_payment(self) -> bool:
@@ -178,8 +170,12 @@ class CustomersState(AuthState):
     def open_payment(self, customer_id: str, name: str, due: str):
         if not self.can_take_payment:
             return
-        self.pay_customer, self.pay_name, self.pay_due = customer_id, name, due
-        self.pay_amount, self.pay_note, self.pay_error, self.pay_method = "", "", "", "cash"
+        row = next((c for c in self._raw if str(c["id"]) == customer_id), None)
+        raw_due = fmt.to_decimal(row.get("balance")) if row else Decimal(0)
+        if raw_due <= 0:
+            return
+        self.pay_customer, self.pay_name, self.pay_due = customer_id, name, fmt.inr(raw_due)
+        self._pf_reset(due=raw_due, allow_later=False)
         self._pay_key = str(uuid.uuid4())
         self.pay_busy = False
         self.pay_open = True
@@ -189,42 +185,28 @@ class CustomersState(AuthState):
         self.pay_open = is_open
 
     @rx.event
-    def set_pay(self, key: str, value: str):
-        if key == "method":
-            if value in METHODS:
-                self.pay_method = value
-        elif key in ("amount", "note"):
-            setattr(self, f"pay_{key}", value)
-
-    @rx.event
     async def do_payment(self):
         lang = self.language
-        amount = num(self.pay_amount)
-        if amount is None or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
-            self.pay_error = i18n.text(lang, "err_invalid_amount")
+        due = fmt.to_decimal(self.pf_due)
+        payment, err_key = self._pf_payload(due, today=fmt.now_ist().date().isoformat())
+        if payment is None:
+            self.pf_error = i18n.text(lang, err_key)
             return
         token = await self.token()
         if not token:
             yield rx.redirect("/login")
             return
         self.pay_busy = True
-        self.pay_error = ""
+        self.pf_error = ""
         yield
         try:
             await supa.rpc(
-                "record_customer_payment",
-                {
-                    "p_customer_id": self.pay_customer,
-                    "p_amount": float(amount),
-                    "p_method": self.pay_method,
-                    "p_reference": "",
-                    "p_note": self.pay_note.strip()[:200],
-                    "p_request_id": self._pay_key,
-                },
+                "receive_customer_payment",
+                {"p_customer_id": self.pay_customer, "p_payment": payment, "p_request_id": self._pay_key},
                 token,
             )
         except supa.SupabaseError as exc:
-            self.pay_error = db_error_text(lang, exc)
+            self.pf_error = db_error_text(lang, exc)
             self.pay_busy = False
             return
         self.pay_busy = False

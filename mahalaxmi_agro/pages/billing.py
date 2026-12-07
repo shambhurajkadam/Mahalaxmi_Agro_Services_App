@@ -7,6 +7,7 @@ import reflex as rx
 from .. import config
 from ..components.admin import admin_page
 from ..components.live import ADMIN_TABLES, live_bridge, live_pill
+from ..components.payform import payment_form
 from ..components.shell import banner, spinner
 from ..state.auth import AuthState
 from ..state.base import BaseState
@@ -68,13 +69,29 @@ def cart_row(ln) -> rx.Component:
     return rx.el.article(
         rx.el.div(
             rx.el.div(ln["title"], class_name="lr-title"),
-            rx.el.div(rx.el.span(ln["label"]), rx.el.span(ln["unit_price"]), class_name="lr-meta"),
+            rx.el.div(
+                rx.el.span(ln["label"]), rx.el.span(ln["unit_price"]),
+                rx.cond(ln["gst_text"] != "", rx.el.span(ln["gst_text"])),
+                class_name="lr-meta",
+            ),
             rx.cond(
                 ln["short"],
                 rx.el.div(TR["bill_short"], " ", ln["stock_text"], class_name="inline-bad", role="alert"),
                 rx.el.div(TR["bill_in_stock"], " ", ln["stock_text"], class_name="muted"),
             ),
             class_name="lr-main",
+        ),
+        rx.cond(
+            S.can_discount,
+            rx.el.div(
+                rx.el.label(TR["bill_line_discount"], html_for=rx.Var.create("disc-") + ln["variant_id"], class_name="disc-label"),
+                rx.el.input(
+                    id=rx.Var.create("disc-") + ln["variant_id"], value=ln["discount"], input_mode="decimal", autocomplete="off",
+                    on_change=lambda v: S.set_line_discount(ln["variant_id"], v), class_name="disc-in", placeholder="0", max_length=12,
+                ),
+                rx.cond(ln["bad_discount"], rx.el.span(TR["err_discount_too_large"], class_name="inline-bad", role="alert")),
+                class_name="disc-row",
+            ),
         ),
         rx.el.div(
             rx.el.div(
@@ -105,7 +122,15 @@ def customer_panel() -> rx.Component:
             class_name="field",
         )
 
+    def detail(label_key: str, fid: str, key: str, value, mode: str = "text", wide: bool = False) -> rx.Component:
+        return rx.el.div(
+            rx.el.label(TR[label_key], html_for=fid),
+            rx.el.input(id=fid, value=value, on_change=S.set_cdetail(key), input_mode=mode, autocomplete="off", max_length=300),
+            class_name="field wide" if wide else "field",
+        )
+
     return rx.fragment(
+        rx.el.h3(TR["bill_customer_section"], class_name="band-sub"),
         rx.el.div(
             rx.el.label(TR["bill_customer"], html_for="bill-customer"),
             rx.el.select(
@@ -130,35 +155,26 @@ def customer_panel() -> rx.Component:
                 class_name="subform",
             ),
         ),
+        rx.el.div(
+            detail("inv_cust_name", "bill-cname", "name", S.c_name),
+            detail("inv_cust_phone", "bill-cphone", "phone", S.c_phone, "tel"),
+            detail("inv_cust_address", "bill-caddr", "addr", S.c_addr, wide=True),
+            class_name="form-grid",
+        ),
     )
 
 
-def payment_panel() -> rx.Component:
-    return rx.fragment(
-        rx.el.div(
-            rx.el.div(
-                rx.el.label(TR["bill_method"], html_for="bill-method"),
-                rx.el.select(
-                    rx.foreach(S.method_opts, lambda m: rx.el.option(m["name"], value=m["id"])),
-                    id="bill-method", value=S.method, on_change=S.set_method, class_name="select",
-                ),
-                class_name="field",
-            ),
-            rx.el.div(
-                rx.el.label(TR["bill_paid_now"], html_for="bill-paid"),
-                rx.el.input(
-                    id="bill-paid", value=S.paid, on_change=S.set_paid, placeholder=TR["bill_paid_ph"],
-                    input_mode="decimal", autocomplete="off", max_length=12,
-                ),
-                class_name="field",
-            ),
-            class_name="form-grid",
-        ),
-        rx.el.div(
-            rx.el.label(TR["bill_note"], html_for="bill-note"),
-            rx.el.input(id="bill-note", value=S.note, on_change=S.set_note, autocomplete="off", max_length=500),
-            class_name="field",
-        ),
+def totals_box() -> rx.Component:
+    def row(label_key: str, value, row_id: str, strong: bool = False) -> rx.Component:
+        return rx.el.div(rx.el.span(TR[label_key]), rx.el.b(value, id=row_id) if strong else rx.el.span(value, id=row_id), class_name="pf-row")
+
+    return rx.el.div(
+        rx.cond(S.has_disc_total | (S.gst_total_text != "") | (S.round_text != ""), row("inv_subtotal", S.sub_text, "bill-subtotal")),
+        rx.cond(S.has_disc_total, row("inv_discount", S.disc_text, "bill-discount")),
+        rx.cond(S.gst_total_text != "", row("inv_gst", S.gst_total_text, "bill-gst")),
+        rx.cond(S.round_text != "", row("inv_round_off", S.round_text, "bill-round")),
+        rx.el.div(rx.el.span(TR["bill_total"]), rx.el.b(S.total_value, id="bill-total", class_name="total-n"), class_name="total-row"),
+        class_name="pf-summary",
     )
 
 
@@ -169,17 +185,19 @@ def cart_panel() -> rx.Component:
             S.has_cart,
             rx.fragment(
                 rx.el.div(rx.foreach(S.cart, cart_row), class_name="lr-list"),
-                rx.el.div(
-                    rx.el.span(TR["bill_total"]),
-                    rx.el.b(S.total_value, id="bill-total", class_name="total-n"),
-                    class_name="total-row",
-                ),
+                totals_box(),
+                customer_panel(),
+                rx.el.h3(TR["pf_title"], class_name="band-sub"),
+                payment_form(S, due_text=S.total_value),
                 rx.cond(
                     S.credit_text != "",
                     rx.el.div(TR["bill_on_credit"], ": ", rx.el.b(S.credit_text, id="bill-credit"), class_name="credit-note"),
                 ),
-                customer_panel(),
-                payment_panel(),
+                rx.el.div(
+                    rx.el.label(TR["bill_note"], html_for="bill-note"),
+                    rx.el.input(id="bill-note", value=S.note, on_change=S.set_note, autocomplete="off", max_length=500),
+                    class_name="field",
+                ),
                 banner(S.form_error, "bad"),
                 rx.el.div(
                     rx.el.button(
@@ -202,56 +220,30 @@ def done_panel() -> rx.Component:
         rx.cond(S.done_duplicate, rx.el.p(TR["bill_duplicate"], class_name="muted")),
         rx.el.div(TR["bill_invoice"], ": ", rx.el.b(S.done_invoice, id="done-invoice")),
         rx.el.div(TR["bill_total"], ": ", rx.el.b(S.done_total, id="done-total")),
-        rx.el.div(TR["bill_paid_now"], ": ", rx.el.b(S.done_paid)),
-        rx.cond(S.done_credit != "", rx.el.div(TR["bill_on_credit"], ": ", rx.el.b(S.done_credit))),
+        rx.el.div(TR["pf_sum_paid"], ": ", rx.el.b(S.done_paid, id="done-paid")),
+        rx.cond(S.done_credit != "", rx.el.div(TR["bill_on_credit"], ": ", rx.el.b(S.done_credit, id="done-credit"))),
         rx.el.p(TR["bill_stock_note"], class_name="muted"),
-        rx.el.button(rx.icon("plus", size=18), TR["bill_new"], type="button", on_click=S.new_bill, class_name="btn btn-green", id="bill-new"),
+        rx.el.div(
+            rx.el.a(rx.icon("file-text", size=18), TR["inv_open"], href=S.done_href, class_name="btn btn-green", id="done-open"),
+            rx.el.button(rx.icon("plus", size=18), TR["bill_new"], type="button", on_click=S.new_bill, class_name="btn btn-line", id="bill-new"),
+            class_name="row-btns",
+        ),
         class_name="panel done",
         role="status",
     )
 
 
 def bill_row(b) -> rx.Component:
-    return rx.el.article(
+    return rx.el.a(
         rx.el.div(
             rx.el.div(rx.el.b(b["invoice_no"]), rx.el.span(b["status_text"], class_name=b["status_cls"]), class_name="mem-top"),
             rx.el.div(b["who"], " · ", b["when"], class_name="muted"),
-            rx.el.div(TR["bill_total"], ": ", rx.el.b(b["total"]), " · ", TR["bill_paid_now"], ": ", b["paid"]),
+            rx.el.div(TR["bill_total"], ": ", rx.el.b(b["total"]), " · ", TR["pf_sum_paid"], ": ", b["paid"]),
             class_name="lr-main",
         ),
-        rx.cond(
-            AuthState.is_owner & ~b["cancelled"],
-            rx.el.button(
-                TR["bill_cancel"], type="button", on_click=S.open_cancel(b["sale_id"], b["invoice_no"]),
-                class_name="btn btn-line btn-sm btn-danger",
-            ),
-        ),
+        rx.icon("chevron-right", size=18),
+        href=b["href"],
         class_name="bill-row",
-    )
-
-
-def cancel_dialog() -> rx.Component:
-    return rx.dialog.root(
-        rx.dialog.content(
-            rx.dialog.title(TR["bill_cancel_title"], class_name="dlg-title"),
-            rx.dialog.description(S.cancel_invoice, class_name="sub"),
-            rx.el.p(TR["bill_cancel_note"], class_name="muted"),
-            rx.el.div(
-                rx.el.label(TR["bill_cancel_reason"], html_for="cancel-reason"),
-                rx.el.input(id="cancel-reason", value=S.cancel_reason, on_change=S.set_cancel_reason, autocomplete="off", max_length=200),
-                class_name="field",
-            ),
-            banner(S.cancel_error, "bad"),
-            rx.el.div(
-                rx.dialog.close(rx.el.button(TR["close"], type="button", class_name="btn btn-line")),
-                rx.el.button(TR["bill_cancel"], type="button", on_click=S.do_cancel, disabled=S.cancel_busy,
-                             class_name="btn btn-green", id="cancel-go"),
-                class_name="row-btns",
-            ),
-            class_name="dlg",
-        ),
-        open=S.cancel_open,
-        on_open_change=S.set_cancel_open,
     )
 
 
@@ -265,7 +257,11 @@ def body() -> rx.Component:
             rx.el.div(
                 rx.cond(S.show_done, done_panel(), rx.fragment(search_panel(), cart_panel())),
                 rx.el.section(
-                    rx.el.h2(TR["bill_recent"], class_name="band-title"),
+                    rx.el.div(
+                        rx.el.h2(TR["bill_recent"], class_name="band-title"),
+                        rx.el.a(TR["inv_all"], href="/admin/invoices", class_name="btn btn-line btn-sm", id="all-invoices"),
+                        class_name="panel-head",
+                    ),
                     rx.cond(S.recent.length() == 0, rx.el.p(TR["bill_recent_none"], class_name="muted")),
                     rx.el.div(rx.foreach(S.recent, bill_row), class_name="lr-list"),
                     class_name="panel",
@@ -273,7 +269,6 @@ def body() -> rx.Component:
                 class_name="form-stack",
             ),
         ),
-        cancel_dialog(),
         live_bridge(S.live_changed, S.live_status, ADMIN_TABLES),
         rx.moment(interval=config.CATALOG_REFRESH_SECONDS * 1000, on_change=S.tick, style={"display": "none"}),
     )

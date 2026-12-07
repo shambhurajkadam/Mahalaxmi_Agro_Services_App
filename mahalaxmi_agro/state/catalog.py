@@ -8,7 +8,7 @@ from typing import Any, TypedDict
 import reflex as rx
 
 from .. import config, fmt, i18n, supa
-from .base import BaseState
+from .base import BaseState, fetch_shop_location
 from .farmer import Card, FarmerMixin, make_card
 
 PAGE_SIZE = 24
@@ -55,7 +55,8 @@ async def fetch_catalog() -> dict[str, Any]:
         best = await supa.rpc("get_best_sellers", {"p_limit": 8})
     except supa.SupabaseError:
         best = []
-    return {"rows": rows, "cats": cats, "settings": settings, "best": best if isinstance(best, list) else []}
+    shop = await fetch_shop_location()
+    return {"rows": rows, "cats": cats, "settings": settings, "best": best if isinstance(best, list) else [], "shop": shop}
 
 
 def search_text(row: dict[str, Any], cat_names: str) -> str:
@@ -120,6 +121,7 @@ class CatalogState(BaseState, FarmerMixin):
     # --------------------------------------------------------------- loading
     def _apply(self, data: dict[str, Any]) -> None:
         self._apply_public_settings(data["settings"])
+        self._apply_shop_location(data.get("shop"))
         cats = {c["id"]: c for c in data["cats"]}
         rows = []
         for r in data["rows"]:

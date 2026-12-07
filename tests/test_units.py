@@ -99,4 +99,124 @@ check("no event lets the browser set the role, permissions, user or tokens",
       not any(h == f"set_{v}" or h == v for h in all_handlers for v in SENSITIVE), sorted(all_handlers))
 check("no setter attribute exists for role, user or tokens on any state",
       not any(hasattr(cls, f"set_{v}") for cls in state_classes for v in SENSITIVE))
+
+# --- invoice money maths (same rules as the database function create_invoice)
+from decimal import Decimal as D
+from types import SimpleNamespace
+from mahalaxmi_agro.state.billing import calc_line, calc_totals, unit_price, valid_qty
+check("unit price: 19% off 500 = 405.00", unit_price(500, 19) == D("405.00") and unit_price(270, 0) == D("270.00"))
+check("quantity: whole, fractional up to 3 decimals", valid_qty("2") == D(2) and valid_qty("0.001") == D("0.001") and valid_qty("12.5") == D("12.5"))
+check("quantity: zero, negative, 4 decimals, text and huge are refused", all(valid_qty(t) is None for t in ("0", "-1", "1.2345", "abc", "", "100001")))
+ln = calc_line(D(270), D(2), D(0), D(0), False, True)
+check("line: 2 x 270 = 540, no tax", ln == {"gross": D("540.00"), "discount": D(0), "taxable": D("540.00"), "tax": D(0), "amount": D("540.00")})
+ln = calc_line(D(400), D(1), D(40), D(0), False, True)
+check("line: 400 less 40 discount = 360", ln["gross"] == 400 and ln["amount"] == 360 and ln["discount"] == 40)
+ln = calc_line(D(105), D(1), D(0), D(5), True, True)
+check("line: GST 5% included in 105 -> taxable 100, tax 5, amount 105", ln["taxable"] == D("100.00") and ln["tax"] == D("5.00") and ln["amount"] == D("105.00"))
+ln = calc_line(D(100), D(1), D(0), D(5), True, False)
+check("line: GST 5% added on 100 -> tax 5, amount 105", ln["taxable"] == 100 and ln["tax"] == D("5.00") and ln["amount"] == D("105.00"))
+ln = calc_line(D(105), D(1), D(0), D(5), False, True)
+check("line: GST switched off -> no tax even when the product has a rate", ln["tax"] == 0 and ln["amount"] == 105)
+check("line: discount more than the line is refused", calc_line(D(100), D(1), D(100.01), D(0), False, True) is None and calc_line(D(100), D(1), D(-1), D(0), False, True) is None)
+check("line: discount with 3 decimals is refused", calc_line(D(100), D(1), D("1.005"), D(0), False, True) is None)
+check("line: discount equal to the line is allowed (free item)", calc_line(D(100), D(1), D(100), D(0), False, True)["amount"] == 0)
+ln = calc_line(D("33.33"), D(3), D(0), D(18), True, False)
+check("line: rounding 33.33 x 3 + 18% -> 99.99 + 18.00 = 117.99", ln["gross"] == D("99.99") and ln["tax"] == D("18.00") and ln["amount"] == D("117.99"))
+check("line: fractional quantity 0.5 x 270 = 135.00", calc_line(D(270), D("0.5"), D(0), D(0), False, True)["amount"] == D("135.00"))
+two = [calc_line(D("33.33"), D(3), D(0), D(18), True, False), calc_line(D(270), D(2), D(0), D(0), False, True)]
+t = calc_totals(two, True)
+check("totals: subtotal, tax, rounding and total (657.99 -> 658, round-off +0.01)", t["subtotal"] == D("639.99") and t["tax"] == D("18.00") and t["total"] == 658 and t["round"] == D("0.01"), t)
+t = calc_totals(two, False)
+check("totals: with round-off switched off the total keeps its paise", t["total"] == D("657.99") and t["round"] == 0, t)
+t = calc_totals([calc_line(D(400), D(1), D(40), D(0), False, True), calc_line(D(270), D(2), D(0), D(0), False, True)], True)
+check("totals: 2 x 270 + 400 - 40 = 900 with 40 discount shown", t["total"] == 900 and t["discount"] == 40 and t["subtotal"] == 940, t)
+
+# --- amount in words (Indian system) for the invoice
+for amount, words in ((0, "Rupees Zero Only"), (1, "Rupees One Only"), (19, "Rupees Nineteen Only"), (20, "Rupees Twenty Only"), (100, "Rupees One Hundred Only"),
+                      (1234.5, "Rupees One Thousand Two Hundred Thirty Four and Fifty Paise Only"), (100000, "Rupees One Lakh Only"),
+                      (99999.99, "Rupees Ninety Nine Thousand Nine Hundred Ninety Nine and Ninety Nine Paise Only"),
+                      (12345678, "Rupees One Crore Twenty Three Lakh Forty Five Thousand Six Hundred Seventy Eight Only"),
+                      (900, "Rupees Nine Hundred Only"), (-5, "Rupees Five Only"), (None, "Rupees Zero Only")):
+    check(f"in words: {amount}", fmt.amount_in_words(amount) == words, fmt.amount_in_words(amount))
+
+# --- the payment form: cash / online / both / pay later, and every refusal
+from mahalaxmi_agro.state.payform import PaymentFormMixin as PF
+def form(**kw):
+    f = SimpleNamespace(pf_mode="cash", pf_cash="", pf_online="", pf_utr="", pf_type="upi", pf_note="", pf_date="2026-12-07", pf_due="900")
+    f.__dict__.update(kw)
+    f._pf_amounts = lambda: PF._pf_amounts(f)
+    return f
+def pay(due=900, **kw):
+    return PF._pf_payload(form(**kw), D(due), today="2026-12-07")
+body, err = pay()
+check("pay: cash with no amount typed means the whole bill", err == "" and body["cash_amount"] == 900 and body["online_amount"] == 0 and body["utr"] == "" and body["online_type"] is None, (body, err))
+body, err = pay(pf_mode="cash", pf_cash="250")
+check("pay: part cash payment", err == "" and body["cash_amount"] == 250 and body["online_amount"] == 0)
+body, err = pay(pf_mode="online", pf_type="phonepe", pf_utr="pp123456789")
+check("pay: online takes the whole bill, UTR is upper-cased, type is kept", err == "" and body["online_amount"] == 900 and body["cash_amount"] == 0 and body["utr"] == "PP123456789" and body["online_type"] == "phonepe", (body, err))
+body, err = pay(pf_mode="both", pf_cash="500", pf_utr="UTR123456", pf_type="google_pay")
+check("pay: both - cash 500 and the rest online", err == "" and body["cash_amount"] == 500 and body["online_amount"] == 400, (body, err))
+body, err = pay(pf_mode="both", pf_cash="500", pf_online="400", pf_utr="UTR123456")
+check("pay: both - typed cash and online that add up", err == "" and body["cash_amount"] == 500 and body["online_amount"] == 400)
+body, err = pay(pf_mode="later")
+check("pay: pay later records nothing paid", err == "" and body["cash_amount"] == 0 and body["online_amount"] == 0)
+check("pay: more than the bill is refused", pay(pf_mode="cash", pf_cash="900.01")[1] == "err_overpayment" and pay(pf_mode="both", pf_cash="500", pf_online="500", pf_utr="UTR123456")[1] == "err_overpayment")
+check("pay: zero is refused (use pay later)", pay(pf_mode="cash", pf_cash="0")[1] == "err_payment_required")
+check("pay: letters, negatives and 3 decimals are refused", all(pay(pf_mode="cash", pf_cash=t)[1] == "err_invalid_payment" for t in ("abc", "-5", "10.555", "1e3")))
+check("pay: online money needs a type", pay(pf_mode="online", pf_type="", pf_utr="UTR123456")[1] == "err_online_type_required" and pay(pf_mode="online", pf_type="cheque", pf_utr="UTR123456")[1] == "err_online_type_required")
+check("pay: online money needs a transaction ID", pay(pf_mode="online", pf_utr="")[1] == "err_utr_required")
+check("pay: a too-short or odd transaction ID is refused", all(pay(pf_mode="online", pf_utr=t)[1] == "err_invalid_utr" for t in ("ab", "12345", "ab cd ef gh", "UTR#12345")))
+check("pay: a future or ancient payment date is refused", pay(pf_date="2026-12-08")[1] == "err_invalid_payment_date" and pay(pf_date="2019-12-31")[1] == "err_invalid_payment_date"
+      and pay(pf_date="07-12-2026")[1] == "err_invalid_payment_date")
+check("pay: cash-only payment needs no transaction ID", pay(pf_mode="cash", pf_cash="100", pf_utr="", pf_type="")[1] == "")
+
+# --- invoice PDF: file name, payment totals and a real document
+from mahalaxmi_agro.invoice_pdf import build_invoice_pdf, invoice_filename, summarize_payments
+check("pdf name: the invoice number", invoice_filename("MAS-2026-0001") == "MAS-2026-0001.pdf")
+check("pdf name: nothing unsafe gets into the file name", invoice_filename("../../etc/passwd") == "etcpasswd.pdf" and invoice_filename("") == "invoice.pdf" and invoice_filename('a b"c') == "abc.pdf")
+sm = summarize_payments([{"cash_amount": 500, "online_amount": 400, "online_type": "phonepe", "utr": "U1", "status": "active"},
+                         {"cash_amount": 0, "online_amount": 100, "online_type": "upi", "utr": "U2", "status": "voided"},
+                         {"cash_amount": 50, "online_amount": 0, "status": "active"}])
+check("payments summary: voided receipts are left out, types and IDs listed once", sm["cash"] == 550 and sm["online"] == 400 and sm["paid"] == 950 and sm["types"] == ["PhonePe"] and sm["utrs"] == ["U1"], sm)
+_inv = dict(invoice_no="MAS-2026-0001", invoice_date="2026-12-07T17:05:00+00:00", customer_name="श्री. रामचंद्र पाटील", customer_phone="9800000000", customer_address="Satara",
+            shop_name="MAHALAXMI AGRO SERVICES", shop_phone="+91 7774067302", shop_address="Wathar Phata, Wathar Ni., Satara", shop_gstin="", gst_enabled=False,
+            price_includes_tax=True, subtotal=940, discount_total=40, taxable_total=900, tax_total=0, round_off=0, grand_total=900, paid_amount=900, balance_amount=0,
+            payment_status="paid", payment_method="mixed", status="issued", notes="", payment_details="", terms="", thank_you="Thank you", signature_label="Authorized Signature")
+_items = [dict(line_no=1, product_name="Urea", variant_label="50 kg", unit="bag", quantity=2, rate=270, discount_amount=0, tax_rate=0, taxable_amount=540, tax_amount=0, line_total=540),
+          dict(line_no=2, product_name="Neem Oil", variant_label="1 L", unit="bottle", quantity=1, rate=400, discount_amount=40, tax_rate=0, taxable_amount=360, tax_amount=0, line_total=360)]
+_pays = [dict(receipt_no="RCP-2026-00001", payment_date="2026-12-07", cash_amount=500, online_amount=400, online_type="phonepe", utr="PP123456789", status="active")]
+pdf_bytes = build_invoice_pdf({"invoice": _inv, "items": _items, "payments": _pays})
+check("pdf: builds a real PDF file with the Marathi name and fonts embedded", pdf_bytes[:5] == b"%PDF-" and len(pdf_bytes) > 20000 and pdf_bytes.count(b"/Type /Page") >= 1, len(pdf_bytes))
+check("pdf: builds for a cancelled invoice and for one with no items or payments", build_invoice_pdf({"invoice": {**_inv, "status": "cancelled"}, "items": _items, "payments": _pays})[:5] == b"%PDF-"
+      and build_invoice_pdf({"invoice": _inv, "items": [], "payments": []})[:5] == b"%PDF-")
+import shutil, subprocess, tempfile
+if shutil.which("pdftotext"):
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as fh:
+        fh.write(pdf_bytes); fh.flush()
+        text = subprocess.run(["pdftotext", "-layout", fh.name, "-"], capture_output=True, text=True).stdout
+    check("pdf: carries the invoice number, customer, totals, payment details and amount in words",
+          all(t in text for t in ("MAS-2026-0001", "Urea", "Neem Oil", "900", "PP123456789", "PhonePe", "Nine Hundred")), text[:600])
+
+# --- every text the screens use exists in all three languages
+used = {}
+dynamic = {"pf_type_": ["upi", "google_pay", "phonepe", "paytm", "bank_transfer", "other"], "pay_status_": ["paid", "partial", "unpaid"], "pay_method_": ["cash", "online", "mixed", "both", "credit"],
+           "audit_": ["issued", "edited", "payment", "payment_voided", "payment_corrected", "cancelled", "corrected"], "pf_mode_": ["cash", "online", "both", "later"]}
+for d, _, fs in os.walk("mahalaxmi_agro"):
+    for f in fs:
+        if f.endswith(".py") and not f.startswith("i18n"):
+            src = open(os.path.join(d, f)).read()
+            for pat in (r'TR\["([a-z0-9_]+)"\]', r'i18n\.text\([^,()]+,\s*"([a-z0-9_]+)"', r'_say\(\s*"([a-z0-9_]+)"'):
+                for m in re.finditer(pat, src):
+                    used.setdefault(m.group(1), f)
+missing = sorted(k for k in used if k not in i18n._T)
+check("every text key used by a screen has Marathi, Hindi and English", not missing, missing)
+check("the payment, status, method and history labels exist in all languages", all(pre + v in i18n._T for pre, vals in dynamic.items() for v in vals))
+
+
+# --- typed numbers: plain numbers only (Infinity / NaN used to crash the money maths)
+from mahalaxmi_agro.state.common import num
+check("num: plain numbers, commas, Devanagari digits", num("12.5") == D("12.5") and num("1,234.50") == D("1234.50") and num(" 7 ") == 7 and num("०१२५") == 125 and num(".5") == D("0.5"))
+check("num: junk, exponent, Infinity and NaN are not numbers", all(num(t) is None for t in ("abc", "1e3", "Infinity", "-Infinity", "NaN", "", "  ", None, "1 2", "--1", "0x10")))
+check("pay: 'Infinity' / 'NaN' in an amount box is refused politely, not an error", all(pay(pf_mode="cash", pf_cash=t)[1] == "err_invalid_payment" for t in ("Infinity", "NaN")))
+
 print(f"{n_ok} checks passed")

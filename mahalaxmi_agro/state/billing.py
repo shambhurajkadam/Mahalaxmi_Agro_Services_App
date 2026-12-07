@@ -1,9 +1,10 @@
-"""Billing (the shop counter): pick products, choose a customer, take payment, save the bill.
+"""Billing (the shop counter): pick products, set the customer, take payment (cash / online / both), issue the invoice.
 
-Prices are never taken from this page. The page sends only product ids and quantities; the
-database function `create_sale` prices every line itself, checks the billing permission,
-takes the stock out (all-or-nothing) and writes the customer's ledger. The amounts shown
-here are a preview worked out with the same rounding rules."""
+Prices are never taken from this page. The page sends only product ids, quantities, an optional discount per line and
+the payment the person typed; the database function `create_invoice` prices every line itself, checks the billing,
+discount and credit permissions, checks the UTR, takes the stock out (all-or-nothing), numbers the invoice
+(MAS-2026-0001) and writes the customer's account. The amounts shown here are a preview worked out with the same
+rounding rules as the database."""
 
 from __future__ import annotations
 
@@ -16,9 +17,10 @@ import reflex as rx
 from .. import config, fmt, i18n, supa
 from .auth import AuthState
 from .common import db_error_text, num, stock_badge, stock_status, unit_label
+from .farmer import clean_phone
+from .payform import PaymentFormMixin
 
 CENT = Decimal("0.01")
-METHODS = ("cash", "upi", "bank_transfer")
 
 
 class Pick(TypedDict):
@@ -39,9 +41,12 @@ class Line(TypedDict):
     label: str
     unit_price: str
     qty: str
+    discount: str
     line_total: str
+    gst_text: str
     stock_text: str
     short: bool
+    bad_discount: bool
 
 
 class Option(TypedDict):
@@ -50,15 +55,17 @@ class Option(TypedDict):
 
 
 class Bill(TypedDict):
-    sale_id: str
+    invoice_id: str
     invoice_no: str
     when: str
     who: str
     total: str
     paid: str
+    balance: str
     cancelled: bool
     status_text: str
     status_cls: str
+    href: str
 
 
 def unit_price(selling: Any, discount: Any) -> Decimal:
@@ -74,7 +81,46 @@ def valid_qty(text: str) -> Decimal | None:
     return q
 
 
-class BillingState(AuthState):
+def money2(x: Decimal) -> Decimal:
+    return x.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def calc_line(rate: Decimal, qty: Decimal, discount: Decimal, gst_rate: Decimal, gst_on: bool, incl: bool) -> dict[str, Decimal] | None:
+    """One line, worked out exactly as create_invoice does. None when the discount is more than the line."""
+    gross = money2(rate * qty)
+    if discount < 0 or discount > gross or discount != money2(discount):
+        return None
+    net = gross - discount
+    rt = gst_rate if gst_on else Decimal(0)
+    if rt > 0 and incl:
+        taxable = money2(net * 100 / (100 + rt))
+        tax, amount = net - taxable, net
+    elif rt > 0:
+        taxable, tax = net, money2(net * rt / 100)
+        amount = net + tax
+    else:
+        taxable, tax, amount = net, Decimal(0), net
+    return {"gross": gross, "discount": discount, "taxable": taxable, "tax": tax, "amount": amount}
+
+
+def calc_totals(lines: list[dict[str, Decimal]], round_off: bool) -> dict[str, Decimal]:
+    total_amount = sum((ln["amount"] for ln in lines), Decimal(0))
+    total = total_amount.quantize(Decimal(1), rounding=ROUND_HALF_UP) if round_off else total_amount
+    return {
+        "subtotal": sum((ln["gross"] for ln in lines), Decimal(0)),
+        "discount": sum((ln["discount"] for ln in lines), Decimal(0)),
+        "tax": sum((ln["tax"] for ln in lines), Decimal(0)),
+        "round": total - total_amount,
+        "total": total,
+    }
+
+
+def rupees(x: Any) -> str:
+    d = fmt.to_decimal(x)
+    return fmt.inr(d, 0 if d == d.to_integral_value() else 2)
+
+
+class BillingState(AuthState, PaymentFormMixin):
     search: str = ""
     picks: list[Pick] = []
     cart: list[Line] = []
@@ -84,8 +130,9 @@ class BillingState(AuthState):
 
     customers: list[Option] = []
     customer_id: str = ""
-    method: str = "cash"
-    paid: str = ""
+    c_name: str = ""
+    c_phone: str = ""
+    c_addr: str = ""
     note: str = ""
     form_error: str = ""
     saving: bool = False
@@ -98,35 +145,35 @@ class BillingState(AuthState):
     nc_error: str = ""
     nc_busy: bool = False
 
-    # the bill that was just saved
+    # shop's invoice rules (read from the database)
+    gst_on: bool = False
+    gst_incl: bool = True
+    round_on: bool = True
+
+    # the invoice that was just issued
     done_invoice: str = ""
+    done_invoice_id: str = ""
     done_total: str = ""
     done_paid: str = ""
     done_credit: str = ""
     done_duplicate: bool = False
 
     recent: list[Bill] = []
+
+    # preview of the invoice being made
     total_value: str = "₹0"
+    sub_text: str = ""
+    disc_text: str = ""
+    gst_total_text: str = ""
+    round_text: str = ""
     credit_text: str = ""
 
-    # owner: cancel a bill
-    cancel_open: bool = False
-    cancel_sale: str = ""
-    cancel_invoice: str = ""
-    cancel_reason: str = ""
-    cancel_error: str = ""
-    cancel_busy: bool = False
-
     _catalog: dict[str, dict[str, Any]] = {}  # variant id -> what the preview needs
-    _lines: list[dict[str, str]] = []  # [{variant_id, qty}]
-    _key: str = ""  # idempotency key of the bill being made (a retry cannot bill twice)
+    _lines: list[dict[str, str]] = []  # [{variant_id, qty, discount}]
+    _key: str = ""  # idempotency key of the invoice being made (a retry cannot bill twice)
     _customers_raw: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------ computed
-    @rx.var
-    def method_opts(self) -> list[Option]:
-        return [Option(id=m, name=i18n.text(self.language, f"pay_{m}")) for m in METHODS]
-
     @rx.var
     def cart_count(self) -> int:
         return len(self.cart)
@@ -140,6 +187,14 @@ class BillingState(AuthState):
         return self.is_owner or bool(self.perms.get("credit"))
 
     @rx.var
+    def can_discount(self) -> bool:
+        return self.is_owner or bool(self.perms.get("discount"))
+
+    @rx.var
+    def has_disc_total(self) -> bool:
+        return self.disc_text != ""
+
+    @rx.var
     def live_text(self) -> str:
         return i18n.text(self.language, {"live": "live", "offline": "offline_pill"}.get(self.live, "reconnecting"))
 
@@ -148,37 +203,35 @@ class BillingState(AuthState):
         return self.done_invoice != ""
 
     @rx.var
+    def done_href(self) -> str:
+        return f"/admin/invoices/{self.done_invoice_id}" if self.done_invoice_id else "/admin/invoices"
+
+    @rx.var
     def picks_hint(self) -> str:
         if self.loading or self.picks:
             return ""
         return i18n.text(self.language, "bill_no_match" if self.search.strip() else "bill_type_to_search")
 
     # ------------------------------------------------------------- helpers
-    def _line_amounts(self) -> list[tuple[dict[str, str], Decimal, Decimal | None]]:
-        """[(line, unit price, line total or None when the quantity is not valid yet)]"""
+    def _line_calcs(self) -> list[tuple[dict[str, str], Decimal, Decimal | None, dict[str, Decimal] | None]]:
+        """[(line, rate, qty or None when not valid yet, calc or None when the line is not valid yet)]"""
         out = []
         for ln in self._lines:
             item = self._catalog.get(ln["variant_id"])
             if item is None:
                 continue
-            unit = Decimal(item["unit_price"])
+            rate = Decimal(item["unit_price"])
             q = valid_qty(ln["qty"])
-            out.append((ln, unit, (unit * q).quantize(CENT, rounding=ROUND_HALF_UP) if q is not None else None))
+            d_text = ln.get("discount", "").strip()
+            d = num(d_text) if d_text else Decimal(0)
+            calc = None
+            if q is not None and d is not None:
+                calc = calc_line(rate, q, d, Decimal(item["gst_rate"]), self.gst_on, self.gst_incl)
+            out.append((ln, rate, q, calc))
         return out
 
-    def _total(self) -> Decimal:
-        s = sum((t for _, _, t in self._line_amounts() if t is not None), Decimal(0))
-        return s.quantize(Decimal(1), rounding=ROUND_HALF_UP)
-
-    def _paid_amount(self, total: Decimal) -> Decimal | None:
-        """What the customer pays now. Empty means the full bill. None = not a valid number."""
-        text = self.paid.strip()
-        if not text:
-            return total
-        v = num(text)
-        if v is None or v < 0 or v != v.quantize(CENT):
-            return None
-        return v
+    def _totals(self) -> dict[str, Decimal]:
+        return calc_totals([c for _, _, _, c in self._line_calcs() if c is not None], self.round_on)
 
     def _rebuild_picks(self) -> None:
         lang = self.language
@@ -209,29 +262,37 @@ class BillingState(AuthState):
 
     def _rebuild_cart(self) -> None:
         lines: list[Line] = []
-        for ln, unit, total in self._line_amounts():
+        for ln, rate, q, calc in self._line_calcs():
             item = self._catalog[ln["variant_id"]]
-            q = valid_qty(ln["qty"])
+            gst = Decimal(item["gst_rate"])
             lines.append(
                 Line(
                     variant_id=ln["variant_id"],
                     title=item["title"],
                     label=item["label"],
-                    unit_price=fmt.inr(unit),
+                    unit_price=fmt.inr(rate),
                     qty=ln["qty"],
-                    line_total=fmt.inr(total) if total is not None else "—",
+                    discount=ln.get("discount", ""),
+                    line_total=fmt.inr(calc["amount"]) if calc is not None else "—",
+                    gst_text=(f"GST {fmt.qty(gst)}%" if self.gst_on and gst > 0 else ""),
                     stock_text=item["stock_text"],
                     short=q is not None and q > Decimal(item["stock"]),
+                    bad_discount=q is not None and calc is None,
                 )
             )
         self.cart = lines
         self._refresh_totals()
 
     def _refresh_totals(self) -> None:
-        total = self._total()
-        paid = self._paid_amount(total)
-        self.total_value = fmt.inr(total, 0)
-        self.credit_text = fmt.inr(total - paid, 0) if paid is not None and paid < total else ""
+        t = self._totals()
+        self.total_value = rupees(t["total"])
+        self.sub_text = rupees(t["subtotal"])
+        self.disc_text = rupees(t["discount"]) if t["discount"] > 0 else ""
+        self.gst_total_text = fmt.inr(t["tax"]) if self.gst_on and t["tax"] > 0 else ""
+        self.round_text = fmt.inr(t["round"]) if t["round"] != 0 else ""
+        self.pf_due = str(t["total"])
+        amounts = self._pf_amounts()
+        self.credit_text = rupees(t["total"] - amounts[0] - amounts[1]) if amounts is not None and amounts[0] + amounts[1] < t["total"] else ""
 
     def _build_customers(self) -> None:
         lang = self.language
@@ -256,14 +317,15 @@ class BillingState(AuthState):
 
             data = await fetch_admin_products(token)
             customers = await supa.rpc("list_customers", {"p_search": ""}, token)
-            bills = await supa.select(
-                "sales",
-                {"select": "id,invoice_no,sale_date,total,paid_amount,status,cancelled_at,customer_id", "order": "sale_date.desc", "limit": 12},
-                token,
-            )
+            settings = await supa.rpc("get_invoice_settings", {}, token)
+            bills = await supa.rpc("list_invoices", {"p_limit": 12}, token)
         except supa.SupabaseError as exc:
             self.list_error = db_error_text(lang, exc)
             return "error"
+        settings = settings if isinstance(settings, dict) else {}
+        self.gst_on = bool(settings.get("gst_enabled"))
+        self.gst_incl = settings.get("price_includes_tax", True) is not False
+        self.round_on = settings.get("round_off", True) is not False
         brands = {b["id"]: b["name"] for b in data.get("brands", [])}
         inv = {i["variant_id"]: i["quantity"] for i in data.get("inventory", [])}
         products = {str(p["id"]): p for p in data.get("products", [])}
@@ -278,6 +340,7 @@ class BillingState(AuthState):
                 "title": title,
                 "label": str(v["label"]),
                 "unit_price": str(unit_price(v.get("selling_price"), v.get("discount_percent"))),
+                "gst_rate": str(fmt.to_decimal(p.get("gst_rate"))),
                 "stock": str(q),
                 "stock_text": f"{fmt.qty(q)} {unit_label(lang, str(v['unit']))}",
                 "status": stock_status(q, v.get("min_stock")),
@@ -291,33 +354,37 @@ class BillingState(AuthState):
         self._build_customers()
         if self.customer_id and not any(str(c["id"]) == self.customer_id for c in self._customers_raw):
             self.customer_id = ""
-        names = {str(c["id"]): str(c["name"]) for c in self._customers_raw}
-        out: list[Bill] = []
-        for b in bills:
-            cancelled = bool(b.get("cancelled_at")) or b.get("status") == "cancelled"
-            out.append(
-                Bill(
-                    sale_id=str(b["id"]),
-                    invoice_no=str(b.get("invoice_no") or ""),
-                    when=_when(b.get("sale_date")),
-                    who=names.get(str(b.get("customer_id") or ""), i18n.text(lang, "bill_walk_in")),
-                    total=fmt.inr(b.get("total"), 0),
-                    paid=fmt.inr(b.get("paid_amount"), 0),
-                    cancelled=cancelled,
-                    status_text=i18n.text(lang, "bill_cancelled" if cancelled else "bill_ok"),
-                    status_cls="chip-st" if cancelled else "chip-st on",
-                )
-            )
-        self.recent = out
+        self.recent = [self._bill_row(b) for b in (bills if isinstance(bills, list) else [])]
         self._lines = [ln for ln in self._lines if ln["variant_id"] in catalog]
         self._rebuild_picks()
         self._rebuild_cart()
         self.list_error = ""
         return "ok"
 
+    def _bill_row(self, b: dict[str, Any]) -> Bill:
+        lang = self.language
+        cancelled = b.get("status") == "cancelled"
+        pay = str(b.get("payment_status") or "unpaid")
+        return Bill(
+            invoice_id=str(b["id"]),
+            invoice_no=str(b.get("invoice_no") or ""),
+            when=_when(b.get("invoice_date")),
+            who=str(b.get("customer_name") or i18n.text(lang, "inv_walk_in")),
+            total=rupees(b.get("grand_total")),
+            paid=rupees(b.get("paid_amount")),
+            balance=rupees(b.get("balance_amount")),
+            cancelled=cancelled,
+            status_text=i18n.text(lang, "pay_status_cancelled" if cancelled else f"pay_status_{pay}"),
+            status_cls="chip-st" if cancelled or pay == "unpaid" else ("chip-st on" if pay == "paid" else "chip-st part"),
+            href=f"/admin/invoices/{b['id']}",
+        )
+
     @rx.event
     async def load(self):
         self.loading = True
+        self.done_invoice = self.done_invoice_id = ""  # coming back to this screen starts a fresh bill
+        if not self.pf_date:
+            self._pf_reset(due=self.pf_due)
         yield
         result = await self._load()
         self.loading = False
@@ -327,7 +394,7 @@ class BillingState(AuthState):
 
     @rx.event
     async def refetch(self):
-        if self.saving or self.cancel_busy:
+        if self.saving:
             return
         await self._load()
 
@@ -373,7 +440,7 @@ class BillingState(AuthState):
                 for ln in self._lines
             ]
         else:
-            self._lines = [*self._lines, {"variant_id": variant_id, "qty": "1"}]
+            self._lines = [*self._lines, {"variant_id": variant_id, "qty": "1", "discount": ""}]
         self.search = ""
         self.form_error = ""
         self._rebuild_picks()
@@ -382,6 +449,13 @@ class BillingState(AuthState):
     @rx.event
     def set_qty(self, variant_id: str, value: str):
         self._lines = [{**ln, "qty": value} if ln["variant_id"] == variant_id else ln for ln in self._lines]
+        self._rebuild_cart()
+
+    @rx.event
+    def set_line_discount(self, variant_id: str, value: str):
+        if not self.can_discount:
+            return
+        self._lines = [{**ln, "discount": value[:12]} if ln["variant_id"] == variant_id else ln for ln in self._lines]
         self._rebuild_cart()
 
     @rx.event
@@ -406,25 +480,38 @@ class BillingState(AuthState):
     def clear_cart(self):
         self._lines = []
         self._key = ""
-        self.paid = ""
         self.note = ""
         self.form_error = ""
+        self._pf_reset(due="0")
         self._rebuild_cart()
 
-    # -------------------------------------------------- customer and payment
+    def _pf_changed(self) -> None:
+        self._refresh_totals()
+
+    # ------------------------------------------------------------ customer
+    def _select_customer(self, value: str) -> None:
+        self.customer_id = value
+        row = next((c for c in self._customers_raw if str(c["id"]) == value), None)
+        if row is None:
+            self.c_name = self.c_phone = self.c_addr = ""
+        else:
+            self.c_name = str(row.get("name") or "")[:120]
+            phone = clean_phone(str(row.get("phone") or ""))
+            self.c_phone = phone if len(phone) == 10 else ""
+            self.c_addr = str(row.get("village") or "")[:300]
+
     @rx.event
     def set_customer(self, value: str):
-        self.customer_id = value
+        self._select_customer(value)
 
     @rx.event
-    def set_method(self, value: str):
-        if value in METHODS:
-            self.method = value
-
-    @rx.event
-    def set_paid(self, value: str):
-        self.paid = value
-        self._refresh_totals()
+    def set_cdetail(self, key: str, value: str):
+        if key == "name":
+            self.c_name = value[:120]
+        elif key == "phone":
+            self.c_phone = value[:16]
+        elif key == "addr":
+            self.c_addr = value[:300]
 
     @rx.event
     def set_note(self, value: str):
@@ -471,9 +558,9 @@ class BillingState(AuthState):
         self.nc_open = False
         await self._load()
         if rows:
-            self.customer_id = str(rows[0]["id"])
+            self._select_customer(str(rows[0]["id"]))
 
-    # ----------------------------------------------------------- saving the bill
+    # --------------------------------------------------- issuing the invoice
     @rx.event
     async def save_bill(self):
         lang = self.language
@@ -481,22 +568,29 @@ class BillingState(AuthState):
             self.form_error = i18n.text(lang, "err_empty_cart")
             return
         items = []
-        for ln, _unit, total in self._line_amounts():
-            q = valid_qty(ln["qty"])
-            if q is None or total is None:
+        for ln, _rate, q, calc in self._line_calcs():
+            if q is None:
                 self.form_error = i18n.text(lang, "err_bad_qty")
                 return
-            items.append({"variant_id": ln["variant_id"], "quantity": float(q)})
-        total = self._total()
-        paid = self._paid_amount(total)
-        if paid is None:
-            self.form_error = i18n.text(lang, "err_bad_paid")
+            if calc is None:
+                self.form_error = i18n.text(lang, "err_discount_too_large")
+                return
+            row: dict[str, Any] = {"variant_id": ln["variant_id"], "quantity": float(q)}
+            if calc["discount"] > 0:
+                row["discount_amount"] = float(calc["discount"])
+            items.append(row)
+        total = self._totals()["total"]
+        today = fmt.now_ist().date().isoformat()
+        payment, err_key = self._pf_payload(total, today=today)
+        if payment is None:
+            self.pf_error = i18n.text(lang, err_key)
             return
-        if paid > total:
-            self.form_error = i18n.text(lang, "err_overpayment")
+        phone = clean_phone(self.c_phone)
+        if phone and len(phone) != 10:
+            self.form_error = i18n.text(lang, "err_invalid_phone")
             return
-        credit = total - paid
-        if credit > 0:
+        paid = fmt.to_decimal(payment["cash_amount"]) + fmt.to_decimal(payment["online_amount"])
+        if total - paid > 0:
             if not self.customer_id:
                 self.form_error = i18n.text(lang, "err_customer_required_for_credit")
                 return
@@ -509,85 +603,57 @@ class BillingState(AuthState):
             return
         if not self._key:
             self._key = str(uuid.uuid4())
-        payments = [{"method": self.method, "amount": float(paid)}] if paid > 0 else []
         self.saving = True
-        self.form_error = ""
+        self.form_error = self.pf_error = ""
         yield
         try:
             result = await supa.rpc(
-                "create_sale",
+                "create_invoice",
                 {
                     "p_idempotency_key": self._key,
                     "p_customer_id": self.customer_id or None,
+                    "p_customer_name": self.c_name.strip(),
+                    "p_customer_phone": phone,
+                    "p_customer_address": self.c_addr.strip(),
                     "p_items": items,
-                    "p_payments": payments,
-                    "p_note": self.note.strip(),
+                    "p_payment": payment,
+                    "p_notes": self.note.strip(),
                     "p_aadhaar_last4": None,
                 },
                 token,
             )
         except supa.SupabaseError as exc:
             self.saving = False
-            # the same key is kept, so pressing Save again after a network error cannot bill twice
+            # the same key is kept, so pressing Save again after a network error cannot issue two invoices
+            text = db_error_text(lang, exc)
             if exc.code == "42501" and "credit" in exc.message:
-                self.form_error = i18n.text(lang, "err_permission_denied_credit")
+                text = i18n.text(lang, "err_permission_denied_credit")
+            code = exc.message.split(":")[0].strip().lower()
+            if code in ("utr_required", "invalid_utr", "duplicate_utr", "online_type_required", "invalid_payment", "invalid_payment_date", "overpayment"):
+                self.pf_error = text
             else:
-                self.form_error = db_error_text(lang, exc)
+                self.form_error = text
             return
         result = result if isinstance(result, dict) else {}
         self.done_invoice = str(result.get("invoice_no") or "")
-        self.done_total = fmt.inr(result.get("total"), 0)
-        self.done_paid = fmt.inr(result.get("paid"), 0)
-        self.done_credit = fmt.inr(result.get("credit"), 0) if fmt.to_decimal(result.get("credit")) > 0 else ""
+        self.done_invoice_id = str(result.get("invoice_id") or "")
+        self.done_total = rupees(result.get("total"))
+        self.done_paid = rupees(result.get("paid"))
+        self.done_credit = rupees(result.get("credit")) if fmt.to_decimal(result.get("credit")) > 0 else ""
         self.done_duplicate = bool(result.get("duplicate"))
         self._lines = []
         self._key = ""
-        self.paid = ""
         self.note = ""
+        self.customer_id = ""
+        self.c_name = self.c_phone = self.c_addr = ""
+        self._pf_reset(due="0")
         self.saving = False
         await self._load()
 
     @rx.event
     def new_bill(self):
         self.done_invoice = ""
-
-    # --------------------------------------------------------- cancel a bill
-    @rx.event
-    def open_cancel(self, sale_id: str, invoice_no: str):
-        if not self.is_owner:
-            return
-        self.cancel_sale, self.cancel_invoice, self.cancel_reason, self.cancel_error = sale_id, invoice_no, "", ""
-        self.cancel_open = True
-
-    @rx.event
-    def set_cancel_open(self, is_open: bool):
-        self.cancel_open = is_open
-
-    @rx.event
-    def set_cancel_reason(self, value: str):
-        self.cancel_reason = value[:200]
-
-    @rx.event
-    async def do_cancel(self):
-        lang = self.language
-        if len(self.cancel_reason.strip()) < 3:
-            self.cancel_error = i18n.text(lang, "err_reason_required")
-            return
-        token = await self.token()
-        if not token:
-            yield rx.redirect("/login")
-            return
-        self.cancel_busy = True
-        yield
-        try:
-            await supa.rpc("cancel_sale", {"p_sale_id": self.cancel_sale, "p_reason": self.cancel_reason.strip()}, token)
-        except supa.SupabaseError as exc:
-            self.cancel_error = db_error_text(lang, exc)
-            self.cancel_busy = False
-            return
-        self.cancel_busy = False
-        self.cancel_open = False
-        await self._load()
+        self.done_invoice_id = ""
 
 
 def _when(value: Any) -> str:

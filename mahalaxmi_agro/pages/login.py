@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import reflex as rx
 
-from ..components.shell import banner, language_switch, theme_toggle
+from ..components.shell import banner, language_switch, logo, theme_toggle
 from ..state.auth import AuthState
 from ..state.base import BaseState
 
@@ -42,7 +42,10 @@ def signin_form() -> rx.Component:
 def _mini_sign() -> rx.Component:
     return rx.el.div(
         rx.el.div(
-            rx.el.div(rx.el.div(BaseState.shop_name, class_name="sign-name"), class_name="sign-inner"),
+            rx.el.div(
+                rx.el.div(logo("sign-logo sign-logo-sm"), rx.el.div(BaseState.shop_name, class_name="sign-name"), class_name="sign-brand"),
+                class_name="sign-inner",
+            ),
             class_name="sign",
         ),
         rx.el.div(class_name="sign-rule"),

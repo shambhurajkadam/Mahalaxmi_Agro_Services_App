@@ -21,11 +21,16 @@ browser or on the phone, so every device sees the same data.
 | `/admin` | Owner | Today / month sales and profit, stock and expiry counts, credit owed, 14-day chart (with table view). |
 | `/admin/products` and `/admin/products/edit` | Owner, staff with Products | Add / edit product: all 25 fields, camera or gallery photos (several), replace, delete, compression, SAVE PRODUCT / SAVE AS DRAFT / CANCEL. Purchase price and the owner's starting rating are shown only to people allowed to see them. |
 | `/admin/stock` | Owner, staff with Stock | Add, remove or set exact stock with a reason, batch and expiry, history of every movement (who, when, before, after, why), low-stock and expiry alerts. No negative stock. Opens live. |
-| `/admin/billing` | Owner, staff with Billing | Counter bill: search, quantity, customer, cash / UPI / bank transfer, part payment. The database prices the bill and takes the stock out. Recent bills. Owner can cancel a bill (stock returns). |
-| `/admin/customers` | Owner, staff with Customers or Billing | Customers, what each owes, take a payment (needs the Credit permission). |
+| `/find-shop` | Anyone | **Find our shop**: Google map with the owner's saved pin, address, call, Get directions, Open in Maps, and "How far am I" (asks the phone for its position only when tapped; if refused, directions still work). Without a Google key it shows the plain Google embed. |
+| `/gallery` | Anyone | **Photo gallery**: categories, photo cards, full-screen viewer with swipe, pinch / double-tap / button zoom, arrow keys. Shows published photos only and follows changes live. |
+| `/admin/billing` | Owner, staff with Billing | New bill: search products, several lines with quantity, line discounts (needs the Discount permission), customer or walk-in, **payment: Cash / Online / Both / Pay later** (online type + transaction ID + date), notes. Issues invoice `MAS-YYYY-NNNN` and a receipt `RCP-YYYY-NNNNN`. The database prices the bill and takes the stock out. |
+| `/admin/invoices` and `/admin/invoices/<id>` | Owner, staff with Billing | Invoice history with search (number, customer, phone) and filters (status, dates). The invoice page is the A4 paper: **Print**, **Download PDF** (named by invoice number), **Share PDF / WhatsApp**, payment details, receipts, add payment, correct details, cancel (owner), full audit trail. |
+| `/admin/payments` | Owner, staff with Billing | Payment dashboard (collected today / this month / selected period, outstanding credit, daily chart, cash vs online types, table view) and searchable payment history with filters; every receipt opens with its change history. |
+| `/admin/gallery` | Owner, staff with Gallery | Upload several photos at once (shrunk to fit a phone), edit title / description / category, replace the picture, publish or hide, feature, reorder, delete; owner manages categories. New photos start hidden. |
+| `/admin/customers` | Owner, staff with Customers or Billing | Customers, what each owes, take a payment (cash / online, needs the Credit permission). |
 | `/admin/inbox` | Owner, staff | Farmer enquiries (call / WhatsApp / mark done), customer reviews (hide / show), alerts. |
 | `/admin/staff` | Owner | Create a staff login, choose what each person may do, reset password, switch an account off. |
-| `/admin/settings` | Owner | Shop name, phone, address, opening hours, licences, show exact stock quantity to farmers (on/off), shop map pin (use phone GPS), expiry-alert days, categories. |
+| `/admin/settings` | Owner | Shop name, phone, opening hours, licences, show exact stock quantity to farmers (on/off), **Shop location** (search on Google Maps, click the map or drag the pin, or use the phone's GPS; saved in `shop_settings`), **Invoice settings** (GSTIN, GST on/off, tax included or added, rounding, payment details, terms, thank-you line), expiry-alert days, categories. |
 
 ## How it is kept safe
 
@@ -34,9 +39,18 @@ browser or on the phone, so every device sees the same data.
 * **Row Level Security** in Supabase decides who may read or write each table. Farmers read only published
   products and a view of stock that has no purchase price, margin, supplier or history. The checks run inside the
   database, so a changed or hacked app still cannot get around them.
-* Money and stock changes go through database functions (`change_stock`, `create_sale`, `save_product`,
-  `record_customer_payment`, `cancel_sale`). Each checks the permission, works the numbers out itself, refuses
-  negative stock, and writes the history in one transaction. Repeating a request with the same key does nothing twice.
+* Money and stock changes go through database functions (`change_stock`, `create_invoice`, `record_invoice_payment`,
+  `void_payment_record`, `correct_payment_record`, `update_invoice_details`, `cancel_invoice`, `receive_customer_payment`,
+  `save_product`). Each checks the permission, works the numbers out itself, refuses negative stock and overpayment,
+  and writes the history in one transaction. Repeating a request with the same key does nothing twice.
+* **Payments are never deleted or edited in place.** A wrong receipt is voided (owner only, with a reason) and, if needed,
+  replaced by a corrected one that points back to it. A transaction ID (UTR) can be used once. Every issue, edit,
+  payment, void, correction and cancellation is written to `invoice_audit` with who, when and what changed.
+* Billing permissions are set by the owner per person: Billing, Discounts, Credit entries, Correct invoice details,
+  Gallery. The owner alone cancels invoices, voids receipts and changes invoice settings. The app re-reads a signed-in
+  person's permissions every 20 seconds, so a change reaches them without signing out.
+* Gallery photos are in the **private** bucket `mas-gallery`. A farmer's phone receives short-lived links for
+  published photos only (the storage policy checks the photo is published); a hidden photo has no link at all.
 * **The Supabase service-role key is not used anywhere.** Only the publishable key is in the app, and it is public by design.
 * Staff can never make themselves owner: promotion is not a function the app can call.
 
@@ -48,15 +62,19 @@ Project: `ucfxsnquidfjmbytjmrc` (Mumbai region). The app's defaults already poin
    project by the migrations named `mahalaxmi_*` and `v2_*` (Supabase → Database → Migrations). The files in
    `supabase/migrations/` are the later, exact changes. Apply them in file-name order if you set up a new project:
    `01 catalogue/photos/reviews/public stock`, `02 save_product and reviews`, `03 staff accounts and settings`,
-   `04 catalog_signal`, `05 review_signal`, `06 customers and credit`.
+   `04 catalog_signal`, `05 review_signal`, `06 customers and credit`, `07 gallery and permissions`,
+   `08 invoices core`, `09 invoice payments`, `10 invoice reads`, `11 shop location`,
+   `12 retire legacy create_sale` (apply 12 last, after the new app version is running).
    A complete baseline for a brand-new project can be produced once with `supabase db dump --linked`.
 2. **Authentication → Sign In / Providers → Email.** Turn **Allow new users to sign up OFF**. The owner already
    exists, staff are created by the owner inside the app, and farmers do not need accounts.
 3. **Authentication → URL Configuration → Site URL:** the public address of the app.
 4. **Realtime** is on by default; the migrations add the tables farmers need to the `supabase_realtime` publication.
 5. **Storage** bucket `shop-images` is public for reading; only people with the Products permission can upload.
-6. Test the database rules yourself any time: paste `supabase/tests/billing_rollback_test.sql` into the SQL editor.
-   It runs inside one transaction that always rolls back and prints the result as an error message.
+   Bucket `mas-gallery` is private (migration 07); only people with the Gallery permission can upload or delete.
+6. Test the database rules yourself any time: paste `supabase/tests/payments_rollback_test.sql` (invoices, payments,
+   dashboards, permissions) into the SQL editor. It runs inside one transaction that always rolls back and prints
+   the result as an error message. `billing_rollback_test.sql` is the legacy test from before invoices.
 
 ## Run it on a computer
 
@@ -74,26 +92,57 @@ The repository has a `Dockerfile`. Create a **Web Service** on Render from this 
 * The image builds the JavaScript bundle once. At start `serve.py` points it at your public address
   (Render supplies `RENDER_EXTERNAL_URL`; or set `SITE_URL`) and runs the backend. It fits a 512 MB instance.
 * Health check path: `/ping`.
-* Environment (all optional for this shop): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SITE_URL`.
+* Environment (all optional except the Google key, which is optional too but needed for the interactive map):
+
+  | Variable | What it is |
+  |---|---|
+  | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | The Supabase project (defaults already point at the shop's project). Never put a service-role key here. |
+  | `SITE_URL` | Public address of the app (Render supplies it). |
+  | `GOOGLE_MAPS_API_KEY` (or `VITE_GOOGLE_MAPS_API_KEY`) | Browser key for the interactive Google map and address search. Read at start-up and sent to the visitor's browser; never saved in the code. Without it the farmer page shows the plain Google embed and the owner sees a note. |
+  | `GOOGLE_MAPS_MAP_ID` | Optional cloud map style id (default `DEMO_MAP_ID`). |
+  | `PROFILE_REFRESH_SECONDS` | How often a signed-in person's permissions are re-read (default 20). |
 * Free instances sleep after 15 minutes without a visit and take about a minute to wake. A paid instance does not.
+
+## Google Maps setup (once, about 10 minutes)
+
+A Maps browser key is public by nature (every visitor's browser receives it), so **restrict it** or others can run up your bill.
+
+1. Open <https://console.cloud.google.com/>, create a project (for example `mahalaxmi-agro`) and **enable billing** on it
+   (Google requires a billing account for Maps; the monthly free credit is more than a village shop will use).
+2. **APIs & Services → Library**: enable **Maps JavaScript API** and **Geocoding API**.
+3. **APIs & Services → Credentials → Create credentials → API key**. Open the key and set:
+   * **Application restrictions → Websites (HTTP referrers)**: add `https://mahalaxmi-agro-shop.onrender.com/*`
+     (and your own domain if you add one). Do not leave the key unrestricted.
+   * **API restrictions → Restrict key**: tick only *Maps JavaScript API* and *Geocoding API*.
+4. In Render: **Environment → Add `GOOGLE_MAPS_API_KEY`** = the key. Save; the service redeploys.
+5. Sign in as the owner → **Settings → Shop location**: search the shop, click the map or drag the pin, **Save**.
+   Farmers see it at once on **Find our shop**. Check the page: if the map says the key was refused, the referrer
+   in step 3 does not match the address you opened.
 
 ## Tests
 
 ```
-python tests/test_units.py                       # unit checks, no network
+python tests/test_units.py                       # unit checks, no network (money maths, payment rules, PDF, translations)
 python tests/mock_backend.py 54321 &             # a fake Supabase with obviously fake data
-SUPABASE_URL=http://127.0.0.1:54321 reflex run --env prod --single-port --backend-port 3000 &
-python tests/e2e_v3.py                           # phone-size browser test (needs playwright)
+SUPABASE_URL=http://127.0.0.1:54321 PROFILE_REFRESH_SECONDS=2 GOOGLE_MAPS_API_KEY=TESTKEY-not-a-real-key \
+  reflex run --env prod --single-port --backend-port 3000 &
+python tests/e2e_v3.py        # catalogue, stock, staff, enquiries, reviews, settings (phone-size browser; needs playwright)
+python tests/e2e_v5.py        # invoices, payments, PDF, print, share, dashboard, settings, permissions, photo gallery
+python tests/e2e_guards.py    # billing guard rails, customers, who may bill
+python tests/e2e_maps.py      # Find our shop + Shop location (Google Maps replaced by tests/fake_google_maps.js)
+# stop the app, start it again WITHOUT GOOGLE_MAPS_API_KEY, then:
+python tests/e2e_maps_nokey.py
 ```
 
 The browser test covers: owner adds a product with photos and farmers see it; owner changes stock and price and
 farmers update without refreshing; staff changes stock; a photo replacement; farmer and unauthorised staff refused
 (through the screens, the REST endpoints and the functions); internet lost and regained; settings, the map pin, the
 exact-quantity switch; categories; staff accounts and permissions; enquiries; reviews; billing, credit, payments,
-cancelling a bill. The fake backend is a stand-in. What was checked against the real Supabase project: the database
+cancelling a bill (all moved into e2e_v5 / e2e_guards). The fake backend is a stand-in. What was checked against the real Supabase project: the database
 functions and row-level rules (inside rolled-back transactions that simulate each role, see
-`supabase/tests/billing_rollback_test.sql`). What the fake backend cannot prove, and what needs one check on the live
-site: real sign-in through Supabase Auth and real Realtime delivery.
+`supabase/tests/payments_rollback_test.sql`). What the fake backend cannot prove, and what needs one check on the live
+site: real sign-in through Supabase Auth, real Realtime delivery, signed gallery links for visitors, the real Google
+Maps script with your key, and the phone's own share sheet.
 
 ## Known limits
 
@@ -102,3 +151,8 @@ site: real sign-in through Supabase Auth and real Realtime delivery.
 * The owner's chart and sales figures start at zero until bills are made.
 * A photo uploaded in the product form and then abandoned (tab closed before saving) stays in storage.
 * Staff passwords need at least 8 characters.
+* **WhatsApp** opens a chat with the customer's number and the invoice summary; a web link cannot attach a file there.
+  Use **Share PDF** (the phone's share sheet, which can attach the PDF to WhatsApp). Phones that cannot share files
+  download the PDF instead, then attach it by hand.
+* A hidden or deleted gallery photo's link, if a farmer already received it, keeps working for up to 2 hours.
+* On Render's free plan the app sleeps after 15 minutes without a visit; the first visit afterwards takes about a minute.

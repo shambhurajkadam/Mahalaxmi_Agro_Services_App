@@ -24,7 +24,7 @@ ADMIN3: dict[str, tuple[str, str, str]] = {
     "pay_bank_transfer": ("बँक ट्रान्सफर", "बैंक ट्रांसफर", "Bank transfer"),
     "bill_paid_now": ("आता मिळालेले", "अभी मिले", "Paid now"),
     "bill_paid_ph": ("रिकामे = पूर्ण रक्कम", "खाली = पूरी राशि", "Empty = full amount"),
-    "bill_note": ("टीप (ऐच्छिक)", "टिप्पणी (वैकल्पिक)", "Note (optional)"),
+    "bill_note": ("बिलावरील टीप (ऐच्छिक)", "बिल पर टिप्पणी (वैकल्पिक)", "Note on the bill (optional)"),
     "bill_items": ("बिलातील वस्तू", "बिल की वस्तुएँ", "Items on the bill"),
     "bill_total": ("एकूण", "कुल", "Total"),
     "bill_on_credit": ("उधार", "उधार", "On credit"),

@@ -8,7 +8,7 @@ from typing import Any, TypedDict
 import reflex as rx
 
 from .. import config, fmt, i18n, supa
-from .base import BaseState
+from .base import BaseState, fetch_shop_location
 from .farmer import Card, FarmerMixin, clean_phone, make_card, rpc_error_text, stars_for
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -36,7 +36,7 @@ class Review(TypedDict):
 
 async def fetch_product(pid: str) -> dict[str, Any]:
     if not _UUID.fullmatch(pid or ""):
-        return {"rows": [], "images": [], "reviews": [], "settings": []}
+        return {"rows": [], "images": [], "reviews": [], "settings": [], "shop": None}
     rows = await supa.select("catalog_view", {"select": DETAIL_COLUMNS, "product_id": f"eq.{pid}", "order": "selling_price.asc"})
     images: list[dict[str, Any]] = []
     reviews: list[dict[str, Any]] = []
@@ -62,7 +62,7 @@ async def fetch_product(pid: str) -> dict[str, Any]:
         settings = await supa.select("settings", {"select": "key,value", "is_public": "eq.true"})
     except supa.SupabaseError:
         settings = []
-    return {"rows": rows, "images": images, "reviews": reviews, "settings": settings}
+    return {"rows": rows, "images": images, "reviews": reviews, "settings": settings, "shop": await fetch_shop_location()}
 
 
 class ProductState(BaseState, FarmerMixin):
@@ -138,6 +138,7 @@ class ProductState(BaseState, FarmerMixin):
     # ----------------------------------------------------------------- load
     def _apply(self, data: dict[str, Any]) -> None:
         self._apply_public_settings(data["settings"])
+        self._apply_shop_location(data.get("shop"))
         lang = self.language
         rows = data["rows"]
         self._rows = rows

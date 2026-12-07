@@ -61,13 +61,26 @@ def whatsapp_button(extra: str = "btn btn-ghost-light") -> rx.Component:
     )
 
 
+def logo(size_class: str = "sign-logo") -> rx.Component:
+    """The shop's round logo (transparent WebP, 1x and 2x for sharp phone screens)."""
+    return rx.el.img(
+        src="/logo-192.webp",
+        custom_attrs={"srcset": "/logo-192.webp 1x, /logo-384.webp 2x"},
+        alt=BaseState.shop_name,
+        width="96",
+        height="96",
+        class_name=size_class,
+        decoding="async",
+    )
+
+
 def sign_board(actions: bool = True) -> rx.Component:
     """The shop's sign: brick-red board, gold stripe, white lettering."""
     return rx.el.header(
         rx.el.div(
             rx.el.div(
                 rx.el.div(
-                    rx.el.h1(BaseState.shop_name, class_name="sign-name"),
+                    rx.el.div(logo(), rx.el.h1(BaseState.shop_name, class_name="sign-name"), class_name="sign-brand"),
                     rx.el.div(
                         rx.el.b(BaseState.shop_phone),
                         rx.el.div(BaseState.shop_address),

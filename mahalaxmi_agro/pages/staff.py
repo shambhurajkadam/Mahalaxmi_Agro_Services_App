@@ -55,6 +55,9 @@ def member_card(m) -> rx.Component:
                     member_perm(m, "customers", "perm_customers"),
                     member_perm(m, "purchases", "perm_purchases"),
                     member_perm(m, "credit", "perm_credit"),
+                    member_perm(m, "discount", "perm_discount"),
+                    member_perm(m, "edit_invoice", "perm_edit_invoice"),
+                    member_perm(m, "gallery", "perm_gallery"),
                     class_name="perm-grid",
                 ),
                 rx.el.div(

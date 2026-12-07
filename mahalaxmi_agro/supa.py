@@ -132,22 +132,39 @@ async def delete(table: str, params: dict[str, Any], token: str | None = None) -
 
 
 # ------------------------------------------------------------------ storage
-async def storage_upload(path: str, data: bytes, content_type: str, token: str) -> None:
-    """Upload one object to the shop-images bucket. The bucket's policies decide who may."""
+async def storage_upload(path: str, data: bytes, content_type: str, token: str, bucket: str | None = None) -> None:
+    """Upload one object (the shop-images bucket unless another is named). The bucket's policies decide who may."""
     await _request(
         "POST",
-        f"/storage/v1/object/{config.IMAGE_BUCKET}/{path}",
+        f"/storage/v1/object/{bucket or config.IMAGE_BUCKET}/{path}",
         token=token,
         content=data,
         extra_headers={"Content-Type": content_type, "x-upsert": "false", "Cache-Control": "max-age=31536000"},
     )
 
 
-async def storage_remove(paths: list[str], token: str) -> None:
+async def storage_remove(paths: list[str], token: str, bucket: str | None = None) -> None:
     if paths:
         await _request(
-            "DELETE", f"/storage/v1/object/{config.IMAGE_BUCKET}", token=token, json={"prefixes": paths}
+            "DELETE", f"/storage/v1/object/{bucket or config.IMAGE_BUCKET}", token=token, json={"prefixes": paths}
         )
+
+
+async def storage_sign(bucket: str, paths: list[str], token: str | None = None, expires: int = 7200) -> dict[str, str]:
+    """Temporary links for private files, as {path: full URL}. The bucket's policy decides which paths the
+    caller may get (a farmer only gets published photos); refused or missing paths are simply left out."""
+    paths = [p for p in dict.fromkeys(paths) if p]
+    if not paths:
+        return {}
+    data = await _request(
+        "POST", f"/storage/v1/object/sign/{bucket}", token=token, json={"expiresIn": expires, "paths": paths}
+    )
+    out: dict[str, str] = {}
+    for item in data if isinstance(data, list) else []:
+        link = item.get("signedURL") or item.get("signedUrl")
+        if item.get("path") and link and not item.get("error"):
+            out[str(item["path"])] = f"{config.SUPABASE_URL}/storage/v1{link}" if str(link).startswith("/") else str(link)
+    return out
 
 
 # --------------------------------------------------------------------- auth

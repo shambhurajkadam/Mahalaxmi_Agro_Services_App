@@ -6,7 +6,7 @@ import reflex as rx
 
 from ..state.auth import AuthState
 from ..state.base import BaseState
-from .shell import banner, language_switch, spinner, theme_toggle
+from .shell import banner, language_switch, logo, spinner, theme_toggle
 
 TR = BaseState.tr
 
@@ -50,8 +50,8 @@ def password_dialog() -> rx.Component:
 def sidebar(page_key: str) -> rx.Component:
     return rx.el.aside(
         rx.el.div(
-            rx.el.b(BaseState.shop_name),
-            rx.el.span(AuthState.role_label),
+            logo("sign-logo sign-logo-xs"),
+            rx.el.div(rx.el.b(BaseState.shop_name), rx.el.span(AuthState.role_label)),
             class_name="adm-brand",
         ),
         rx.el.nav(

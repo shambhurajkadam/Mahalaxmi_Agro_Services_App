@@ -37,15 +37,20 @@ def db_error_text(lang: str, exc: supa.SupabaseError) -> str:
     return i18n.text(lang, "err_generic")
 
 
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)")
+
+
 def num(value: Any) -> Decimal | None:
-    """'12.5' -> Decimal('12.5'); '' or junk -> None."""
+    """'12.5' -> Decimal('12.5'); '' or junk -> None. Only plain numbers count: no 'Infinity', 'NaN' or '1e3'
+    (they parse as numbers in Python but break the money maths). Devanagari digits (१२५) are fine."""
     text = str(value if value is not None else "").strip().replace(",", "")
-    if not text:
+    if not _PLAIN_NUMBER.fullmatch(text):
         return None
     try:
-        return Decimal(text)
+        out = Decimal(text)
     except InvalidOperation:
         return None
+    return out if out.is_finite() else None
 
 
 def stock_status(quantity: Any, min_stock: Any) -> str:
