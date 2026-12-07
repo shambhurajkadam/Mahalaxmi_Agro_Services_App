@@ -1,0 +1,8 @@
+.env
+.web/
+.states/
+__pycache__/
+*.pyc
+assets/external/
+reflex.lock
+uploaded_files/

@@ -1,0 +1,9 @@
+.web
+.states
+__pycache__
+*.pyc
+.env
+tests
+uploaded_files
+supabase
+.git
