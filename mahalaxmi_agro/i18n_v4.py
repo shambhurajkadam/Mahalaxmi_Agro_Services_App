@@ -54,7 +54,11 @@ _add({
         "Search an address, tap the map, or drag the pin to the right spot. After you save, farmers see it straight away.",
     ),
     "loc_address": ("दुकानाचा पत्ता (नकाशावर दिसणारा)", "दुकान का पता (नक्शे पर दिखने वाला)", "Shop address shown on the map"),
-    "loc_search_ph": ("पत्ता किंवा ठिकाण शोधा", "पता या जगह खोजें", "Search an address or place"),
+    "loc_search_ph": (
+        "पत्ता, ठिकाण, अंक किंवा Google Maps लिंक",
+        "पता, जगह, अंक या Google Maps लिंक",
+        "Address, place, numbers or a Google Maps link",
+    ),
     "loc_find": ("नकाशावर शोधा", "नक्शे पर खोजें", "Find on map"),
     "loc_use_google": ("Google चा पत्ता वापरा: {a}", "Google का पता उपयोग करें: {a}", "Use Google's address: {a}"),
     "loc_save": ("ठिकाण जतन करा", "जगह सेव करें", "Save location"),
@@ -69,13 +73,78 @@ _add({
         "पता खोजने के लिए Google Maps की चाहिए। नक्शे पर दबाएँ या अक्षांश/देशांतर लिखें।",
         "Searching an address needs the Google Maps key. Tap the map or type latitude and longitude.",
     ),
+    "set_loc_timeout": (
+        "ठिकाण शोधायला खूप वेळ लागला. फोनमध्ये Location (GPS) चालू करा, दुकानाबाहेर किंवा खिडकीजवळ जा आणि पुन्हा दाबा. ही लिंक WhatsApp मध्ये उघडली असेल तर Chrome मध्ये उघडा.",
+        "जगह खोजने में बहुत समय लगा। फोन में Location (GPS) चालू करें, दुकान के बाहर या खिड़की के पास जाएँ और फिर दबाएँ। यह लिंक WhatsApp में खोली हो तो Chrome में खोलें।",
+        "Finding the location took too long. Turn on Location (GPS) in your phone, go outside or near a window, and press again. If you opened this link inside WhatsApp, open it in Chrome instead.",
+    ),
+    "set_loc_unavailable": (
+        "फोनला तुमचे ठिकाण मिळाले नाही. फोनमध्ये Location (GPS) चालू आहे का ते पाहा आणि पुन्हा दाबा, किंवा पत्ता शोधा.",
+        "फोन को आपकी जगह नहीं मिली। फोन में Location (GPS) चालू है या नहीं देखें और फिर दबाएँ, या पता खोजें।",
+        "Your phone could not find its position. Check that Location (GPS) is on, then press again, or search the address.",
+    ),
+    "set_loc_insecure": (
+        "ठिकाणासाठी पेज https:// ने उघडावे लागते. दुकानाच्या अधिकृत लिंकने उघडा.",
+        "लोकेशन के लिए पेज https:// से खुलना चाहिए। दुकान की आधिकारिक लिंक से खोलें।",
+        "Location only works on a page opened with https://. Open the shop's official link.",
+    ),
+    "set_loc_rough": (
+        "ठिकाण मिळाले, पण अचूकता फक्त सुमारे {m} मीटर आहे. दुकानाच्या दारात उभे राहून पुन्हा दाबा, किंवा नकाशावर तपासा.",
+        "जगह मिली, पर सटीकता केवल लगभग {m} मीटर है। दुकान के दरवाज़े पर खड़े होकर फिर दबाएँ, या नक्शे पर जाँचें।",
+        "Location found, but it is only accurate to about {m} metres. Stand at the shop door and press again, or check it on the map.",
+    ),
+    "set_loc_got_acc": (
+        "ठिकाण मिळाले (सुमारे {m} मीटर अचूक). 'ठिकाण जतन करा' दाबा.",
+        "जगह मिल गई (लगभग {m} मीटर सटीक)। 'जगह सेव करें' दबाएँ।",
+        "Location found (accurate to about {m} metres). Press Save location.",
+    ),
+    "loc_got_pasted": (
+        "अंक वाचले. 'Google Maps मध्ये उघडा' ने तपासा आणि 'ठिकाण जतन करा' दाबा.",
+        "अंक पढ़ लिए। 'Google Maps में खोलें' से जाँचें और 'जगह सेव करें' दबाएँ।",
+        "Numbers read. Check them with 'Open in Google Maps', then press Save location.",
+    ),
+    "loc_short_link": (
+        "ही छोटी लिंक (maps.app.goo.gl) वाचता येत नाही. ती उघडा आणि पूर्ण लिंक किंवा अंक (उदा. 17.1234, 74.5678) येथे टाका.",
+        "यह छोटी लिंक (maps.app.goo.gl) पढ़ी नहीं जा सकती। इसे खोलें और पूरी लिंक या अंक (जैसे 17.1234, 74.5678) यहाँ डालें।",
+        "This short link (maps.app.goo.gl) cannot be read. Open it and paste the full link or the numbers (like 17.1234, 74.5678) here.",
+    ),
+    "loc_none_osm": (
+        "OpenStreetMap वर हा पत्ता सापडला नाही. गाव आणि जिल्हा जोडून पुन्हा शोधा, किंवा अंक वापरा.",
+        "OpenStreetMap पर यह पता नहीं मिला। गाँव और जिला जोड़कर फिर खोजें, या अंक उपयोग करें।",
+        "OpenStreetMap could not find this address. Add the village and district and search again, or use the numbers.",
+    ),
+    "loc_search_failed": (
+        "शोध झाला नाही (इंटरनेट किंवा सेवा चालू नाही). थोड्या वेळाने पुन्हा दाबा किंवा अक्षांश/रेखांश लिहा.",
+        "खोज नहीं हो सकी (इंटरनेट या सेवा चालू नहीं)। थोड़ी देर बाद फिर दबाएँ या अक्षांश/देशांतर लिखें।",
+        "The search did not work (no internet, or the service is busy). Try again in a moment or type the latitude and longitude.",
+    ),
+    "loc_found_osm": (
+        "OpenStreetMap वर ठिकाण सापडले. 'Google Maps मध्ये उघडा' ने योग्य जागा आहे का तपासा, मग 'ठिकाण जतन करा' दाबा. © OpenStreetMap योगदानकर्ते.",
+        "OpenStreetMap पर जगह मिली। 'Google Maps में खोलें' से जाँचें कि सही जगह है, फिर 'जगह सेव करें' दबाएँ। © OpenStreetMap योगदानकर्ता।",
+        "Found on OpenStreetMap. Check it is the right spot with 'Open in Google Maps', then press Save location. © OpenStreetMap contributors.",
+    ),
+    "loc_use_osm": (
+        "OpenStreetMap चा पत्ता वापरा: {a}",
+        "OpenStreetMap का पता उपयोग करें: {a}",
+        "Use OpenStreetMap's address: {a}",
+    ),
+    "loc_searching": (
+        "शोधत आहे…",
+        "खोज रहे हैं…",
+        "Searching…",
+    ),
+    "upd_check": ("अपडेट तपासा", "अपडेट जाँचें", "Check for updates"),
     "loc_query_empty": ("शोधायचा पत्ता लिहा.", "खोजने के लिए पता लिखें।", "Type the address to search."),
     "loc_no_pin": (
         "अजून पिन जतन केलेला नाही. शेतकऱ्यांना साधा Google नकाशा (नाव आणि पत्त्याने शोध) दिसतो.",
         "अभी पिन सेव नहीं है। किसानों को साधारण Google नक्शा (नाम और पते से खोज) दिखता है।",
         "No pin is saved yet. Farmers see the plain Google map (a search by name and address).",
     ),
-    "loc_map_off": ("नकाशा येथे बंद आहे. खालील अक्षांश/रेखांश वापरा.", "नक्शा यहाँ बंद है। नीचे अक्षांश/देशांतर उपयोग करें।", "The interactive map is off here. Use the latitude and longitude below."),
+    "loc_map_off": (
+        "Google नकाशा येथे बंद आहे (Google की जोडलेली नाही). 'नकाशावर शोधा' ने पत्ता OpenStreetMap वर शोधता येतो; जतन करण्यापूर्वी 'Google Maps मध्ये उघडा' ने ठिकाण तपासा.",
+        "Google नक्शा यहाँ बंद है (Google की जुड़ी नहीं है)। 'नक्शे पर खोजें' से पता OpenStreetMap पर खोजा जाता है; सेव करने से पहले 'Google Maps में खोलें' से जगह जाँचें।",
+        "The Google map is off here (no Google key added). Search finds the address on OpenStreetMap; before saving, check the spot with 'Open in Google Maps'.",
+    ),
     "err_invalid_coordinates": (
         "ठिकाणाचे अक्षांश/रेखांश चुकीचे आहेत.",
         "जगह के अक्षांश/देशांतर गलत हैं।",

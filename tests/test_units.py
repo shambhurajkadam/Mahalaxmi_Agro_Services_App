@@ -197,6 +197,49 @@ if shutil.which("pdftotext"):
     check("pdf: carries the invoice number, customer, totals, payment details and amount in words",
           all(t in text for t in ("MAS-2026-0001", "Urea", "Neem Oil", "900", "PP123456789", "PhonePe", "Nine Hundred")), text[:600])
 
+# --- phone location and place search (geo.py)
+from mahalaxmi_agro import geo
+check("geo: an 'ok:' answer gives latitude, longitude and metres", geo.parse_fix("ok:17.680500,74.018300,35") == (17.6805, 74.0183, 35))
+check("geo: an answer with no accuracy still works (0 m)", geo.parse_fix("ok:17.68,74.01") == (17.68, 74.01, 0))
+check("geo: refusals and junk are not positions", all(geo.parse_fix(t) is None for t in ("denied", "timeout", "unavailable", "", None, "ok:", "ok:abc,def", "ok:95,10,5", "ok:10,181,5", "ok:nan,1,1", "ok:inf,1,1", 5)))
+check("geo: every refusal maps to one of the four known reasons", {geo.fix_problem(t) for t in ("denied", "timeout", "insecure", "unavailable", "", None, "weird")} == {"denied", "timeout", "insecure", "unavailable"})
+check("geo: the four reasons all have a text in Marathi, Hindi and English", all(f"set_loc_{k}" in i18n._T and len(i18n._T[f"set_loc_{k}"]) == 3 for k in ("denied", "timeout", "insecure", "unavailable")))
+check("geo: straight-line distance is right (Satara to Pune is about 95 km; same point is 0)", 94 < geo.haversine_km(17.6805, 74.0183, 18.5204, 73.8567) < 96 and geo.haversine_km(17.6, 74.0, 17.6, 74.0) == 0)
+check("geo: distance is the same both ways", abs(geo.haversine_km(17.6, 74.0, 18.5, 73.8) - geo.haversine_km(18.5, 73.8, 17.6, 74.0)) < 1e-9)
+check("geo: pasted 'lat, lng' is read", geo.parse_coordinates("17.6805, 74.0183") == (17.6805, 74.0183) and geo.parse_coordinates("  17.6805 74.0183 ") == (17.6805, 74.0183) and geo.parse_coordinates("-17.5,74.25") == (-17.5, 74.25))
+check("geo: a full Google Maps link is read (@, !3d!4d and ?q=)", geo.parse_coordinates("https://www.google.com/maps/place/Shop/@17.6805,74.0183,17z/data=x") == (17.6805, 74.0183)
+      and geo.parse_coordinates("https://www.google.com/maps/place/X/data=!3m1!4b1!4m6!3m5!1s0x0!8m2!3d17.7001!4d74.1002") == (17.7001, 74.1002)
+      and geo.parse_coordinates("https://maps.google.com/?q=17.5,74.5") == (17.5, 74.5)
+      and geo.parse_coordinates("https://www.google.com/maps?q=17.5%2C74.5") == (17.5, 74.5))
+check("geo: house numbers, addresses, empty and out-of-range are NOT coordinates", all(geo.parse_coordinates(t) is None for t in ("12 34", "12, 34", "Wathar Phata, Satara", "", None, "95.5, 74.1", "17.5, 200.5", "https://example.com/page", "17.5")))
+check("geo: only the shop's own kind of short link is called a short link", geo.is_short_map_link("https://maps.app.goo.gl/abc123") and geo.is_short_map_link("https://goo.gl/maps/xyz") and not geo.is_short_map_link("https://www.google.com/maps/@17.6,74.0,17z") and not geo.is_short_map_link("Wathar Phata"))
+check("geo: an OpenStreetMap answer is read", geo.parse_place("ok:17.700000,74.100000|Wathar, Satara, Maharashtra, India") == (17.7, 74.1, "Wathar, Satara, Maharashtra, India") and geo.parse_place("ok:17.7,74.1|") == (17.7, 74.1, ""))
+check("geo: 'none', 'error' and junk are not places", all(geo.parse_place(t) is None for t in ("none", "error", "", None, "ok:|x", "ok:99,10|x")))
+script = geo.place_search_script('Wathar "Phata" </script> \\ \n x')
+check("geo: the search text is passed as a safe JavaScript string, one request, India only", script.count("fetch(") == 1 and "countrycodes=in" in script and "nominatim.openstreetmap.org" in script and "encodeURIComponent(\"Wathar \\\"Phata\\\"" in script, script[:400])
+check("geo: the search text is cut at 300 characters", "x" * 301 not in geo.place_search_script("x" * 1000))
+loc = geo.locate_script(precise_first=True)
+check("geo: the location script has a watchdog, a second try and an https check", "setTimeout" in loc and loc.count("getCurrentPosition(") == 2 and "isSecureContext" in loc and "enableHighAccuracy: hi" in loc and "opts(true" in loc)
+_net = geo.locate_script(precise_first=False)
+check("geo: precise-first tries the GPS first and the network second; network-first the other way round (the first try is the last call written)", loc.rindex("opts(true") > loc.rindex("opts(false") and _net.rindex("opts(false") > _net.rindex("opts(true"))
+check("geo: the farmer's script accepts a recent position (60 s old), the owner's never does", "60000" in geo.locate_script(precise_first=False, max_age_ms=60000) and "60000" not in loc)
+# the farmer's "How far am I?" uses them
+from mahalaxmi_agro.state.base import BaseState as _B
+def _dist(result):
+    st = SimpleNamespace(language="en", shop_lat="17.6805", shop_lng="74.0183", locating=True, distance_msg="", distance_err="")
+    _B.distance_done.fn(st, result)
+    return st
+_d = _dist("ok:17.680500,74.018300,20")
+check("farmer distance: standing at the shop is 0.0 km", "0.0 km" in _d.distance_msg and _d.distance_err == "" and _d.locating is False, _d.distance_msg)
+_d = _dist("ok:18.520400,73.856700,50")
+check("farmer distance: Pune is about 95 km from the shop", "94.9 km" in _d.distance_msg, _d.distance_msg)
+_d = _dist("denied")
+check("farmer distance: permission refused says how to allow it", "permission" in _d.distance_err.lower() and _d.distance_msg == "" and _d.locating is False, _d.distance_err)
+_d = _dist("timeout")
+check("farmer distance: a timeout asks to turn on GPS and try again", "GPS" in _d.distance_err and _d.locating is False, _d.distance_err)
+_d = _dist("ok:garbage")
+check("farmer distance: a garbled answer is an error, never a number", _d.distance_msg == "" and _d.distance_err != "")
+
 # --- every text the screens use exists in all three languages
 used = {}
 dynamic = {"pf_type_": ["upi", "google_pay", "phonepe", "paytm", "bank_transfer", "other"], "pay_status_": ["paid", "partial", "unpaid"], "pay_method_": ["cash", "online", "mixed", "both", "credit"],

@@ -14,6 +14,9 @@ Environment:
   GOOGLE_SITE_VERIFICATION
               optional: the code from Google Search Console ("HTML tag" method), only the content value.
               It is added to the home page when the server starts.
+  RENDER_GIT_COMMIT
+              provided by Render; its first 10 characters become the app version that phones compare
+              (/version.json). Without it a fingerprint of the built files is used.
 """
 from __future__ import annotations
 
@@ -81,6 +84,25 @@ def prepare_search_files(origin: str, verification: str) -> int:
     return written
 
 
+def prepare_version_files(version: str) -> int:
+    """/version.json and the version id inside every built page. Returns the number of files written."""
+    from mahalaxmi_agro import appversion
+
+    (BUILD_DIR / "version.json").write_text(appversion.version_json(version), encoding="utf-8")
+    written = 1
+    for path in BUILD_DIR.rglob("*.html"):
+        text = path.read_text(encoding="utf-8")
+        new = appversion.transform_html(text, version)
+        if new != text:
+            path.write_text(new, encoding="utf-8")
+            written += 1
+            for ext in (".gz", ".br", ".zst"):
+                sibling = path.with_name(path.name + ext)
+                if sibling.exists():
+                    sibling.unlink()
+    return written
+
+
 def main() -> None:
     if not BUILD_DIR.exists():
         sys.exit("The frontend is not built. Run `reflex export --frontend-only --no-zip` first (the Dockerfile does).")
@@ -95,6 +117,11 @@ def main() -> None:
         verification = ""
     m = prepare_search_files(origin, verification)
     print(f"serve.py: search files ready ({m} files written, Search Console code {'added' if verification else 'not set'})", flush=True)
+    from mahalaxmi_agro import appversion
+
+    version = appversion.compute_version(BUILD_DIR, os.environ.get("RENDER_GIT_COMMIT", ""))
+    k = prepare_version_files(version)
+    print(f"serve.py: app version {version} ({k} files written)", flush=True)
     port = int(os.environ.get("PORT", "8000"))
 
     from reflex_base import constants

@@ -55,6 +55,7 @@ app = rx.App(
         rx.el.meta(property="og:image:height", content="630"),
         rx.el.meta(name="twitter:card", content="summary_large_image"),
         rx.el.meta(name="twitter:image", content=f"{config.PREVIEW_BASE}/og-image.jpg"),
+        rx.el.script(src="/update.js", defer=True),  # "A new version is ready" (see appversion.py)
     ],
 )
 

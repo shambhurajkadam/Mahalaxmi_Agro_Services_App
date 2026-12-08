@@ -129,9 +129,9 @@ ADMIN2: dict[str, tuple[str, str, str]] = {
     ),
     "set_locating": ("ठिकाण शोधत आहे…", "जगह खोज रहे हैं…", "Finding your location…"),
     "set_loc_denied": (
-        "ठिकाण मिळाले नाही. फोनमध्ये लोकेशनची परवानगी द्या किंवा आकडे हाताने लिहा.",
-        "जगह नहीं मिली। फोन में लोकेशन की अनुमति दें या अंक हाथ से लिखें।",
-        "Could not get the location. Allow location in your phone or type the numbers.",
+        "या साइटला Location ची परवानगी नाही. ॲड्रेस बारमधील कुलूप चिन्हावर दाबा → Location → Allow करा, मग बटण पुन्हा दाबा. किंवा अक्षांश/रेखांश हाताने लिहा.",
+        "इस साइट को Location की अनुमति नहीं है। एड्रेस बार के ताले के निशान पर दबाएँ → Location → Allow करें, फिर बटन दोबारा दबाएँ। या अक्षांश/देशांतर हाथ से लिखें।",
+        "Location is blocked for this site. Tap the lock icon next to the address → Location → Allow, then press the button again. Or type the latitude and longitude.",
     ),
     "set_loc_got": ("ठिकाण मिळाले. 'जतन करा' दाबा.", "जगह मिल गई। 'सेव करें' दबाएँ।", "Location found. Press Save."),
     "set_map_empty_note": (

@@ -51,8 +51,8 @@ EXTRA: dict[str, tuple[str, str, str]] = {
         "Location permission was not given. Allow Location for this browser in your phone settings.",
     ),
     "location_unavailable": (
-        "तुमचे ठिकाण मिळू शकले नाही.",
-        "आपकी लोकेशन नहीं मिल सकी।",
-        "Couldn't get your location.",
+        "तुमचे ठिकाण मिळू शकले नाही. फोनमध्ये Location (GPS) चालू करून पुन्हा प्रयत्न करा.",
+        "आपकी लोकेशन नहीं मिल सकी। फोन में Location (GPS) चालू करके फिर कोशिश करें।",
+        "Couldn't get your location. Turn on Location (GPS) in your phone and try again.",
     ),
 }

@@ -85,7 +85,8 @@ def location_panel() -> rx.Component:
                 aria_label=TR["loc_search_ph"], autocomplete="off", enter_key_hint="search", max_length=300,
             ),
             rx.el.button(
-                rx.icon("search", size=18), TR["loc_find"], type="button", on_click=S.loc_search, class_name="btn btn-line", id="loc-find",
+                rx.icon("search", size=18), rx.cond(S.searching, TR["loc_searching"], TR["loc_find"]),
+                type="button", on_click=S.loc_search, disabled=S.searching, class_name="btn btn-line", id="loc-find",
             ),
             class_name="loc-search",
         ),

@@ -8,7 +8,7 @@ from .. import config
 from ..components.cards import enquiry_dialog, rating_row
 from ..components.live import live_bridge, live_pill, stale_banners
 from ..components.map import find_us
-from ..components.shell import banner, call_button, language_switch, sign_board, spinner, theme_toggle, whatsapp_button
+from ..components.shell import banner, call_button, check_update_button, language_switch, sign_board, spinner, theme_toggle, whatsapp_button
 from ..state.base import BaseState
 from ..state.product import ProductState
 
@@ -235,7 +235,7 @@ def product_page() -> rx.Component:
                 ),
             ),
             find_us(),
-            rx.el.footer(rx.el.span(S.synced_text), rx.el.span(TR["live_hint"]), class_name="foot"),
+            rx.el.footer(rx.el.span(S.synced_text), rx.el.span(TR["live_hint"]), check_update_button(), class_name="foot"),
             class_name="wrap",
         ),
         enquiry_dialog(S),

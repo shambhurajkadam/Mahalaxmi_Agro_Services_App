@@ -6,7 +6,7 @@ import reflex as rx
 
 from ..state.auth import AuthState
 from ..state.base import BaseState
-from .shell import banner, language_switch, logo, spinner, theme_toggle
+from .shell import banner, check_update_button, language_switch, logo, spinner, theme_toggle
 
 TR = BaseState.tr
 
@@ -81,6 +81,7 @@ def sidebar(page_key: str) -> rx.Component:
                 ),
                 style={"display": "flex", "gap": "8px", "flexWrap": "wrap"},
             ),
+            check_update_button(),
             class_name="adm-foot",
         ),
         class_name="adm-side",

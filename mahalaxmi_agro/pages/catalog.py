@@ -8,7 +8,7 @@ from .. import config
 from ..components.cards import enquiry_dialog, product_card
 from ..components.live import live_bridge, live_pill, stale_banners
 from ..components.map import find_us
-from ..components.shell import banner, call_button, language_switch, sign_board, spinner, theme_toggle, whatsapp_button
+from ..components.shell import banner, call_button, check_update_button, language_switch, sign_board, spinner, theme_toggle, whatsapp_button
 from ..state.base import BaseState
 from ..state.catalog import CatalogState
 
@@ -163,6 +163,7 @@ def catalog_page() -> rx.Component:
                 rx.el.span(CatalogState.synced_text),
                 rx.el.span(TR["live_hint"]),
                 rx.el.span(TR["price_note"]),
+                check_update_button(),
                 class_name="foot",
             ),
             class_name="wrap",

@@ -41,6 +41,18 @@ def theme_toggle() -> rx.Component:
     )
 
 
+def check_update_button(extra: str = "btn btn-line btn-sm") -> rx.Component:
+    """"Check for updates": assets/update.js asks the server and says "latest version" or shows "Update now"."""
+    return rx.el.button(
+        rx.icon("refresh-cw", size=16),
+        BaseState.tr["upd_check"],
+        type="button",
+        on_click=rx.call_script("window.mahCheckUpdate && window.mahCheckUpdate()"),
+        class_name=extra,
+        id="check-update",
+    )
+
+
 def call_button(extra: str = "btn btn-gold") -> rx.Component:
     return rx.el.a(
         rx.icon("phone", size=18),

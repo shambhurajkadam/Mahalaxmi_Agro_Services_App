@@ -202,7 +202,7 @@ with sync_playwright() as p:
           [ow.input_value("#bill-cname"), ow.input_value("#bill-cphone")])
     ow.get_by_role("button", name="Cash", exact=True).click()
     ow.fill("#pf-cash", "200")
-    check("credit: summary shows 400 outstanding and Partial", num(ow.inner_text("#pf-sum-out")) == 400 and "Partial" in ow.inner_text("#pf-sum-status"),
+    check("credit: summary shows 400 outstanding and Partial", wait_for(lambda: num(ow.inner_text("#pf-sum-out")) == 400 and "Partial" in ow.inner_text("#pf-sum-status"), 8),
           ow.inner_text("#pf-sum-status"))
     ow.locator("#bill-save").click()
     check("credit: saved as MAS-YYYY-0002 with 400 on credit", wait_for(lambda: ow.locator("#done-invoice").count() and f"MAS-{YEAR}-0002" in ow.inner_text("#done-invoice"), 15)

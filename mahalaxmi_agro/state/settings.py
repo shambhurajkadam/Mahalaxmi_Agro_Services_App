@@ -6,7 +6,7 @@ from typing import TypedDict
 
 import reflex as rx
 
-from .. import i18n, supa
+from .. import geo, i18n, supa
 from .auth import AuthState
 from .base import MAP_FAILED, fetch_shop_location
 from .common import db_error_text
@@ -44,6 +44,8 @@ class SettingsState(AuthState):
     loc_query: str = ""
     loc_nonce: int = 0
     loc_suggest: str = ""
+    loc_suggest_src: str = "google"
+    searching: bool = False
     loc_saving: bool = False
     loc_error: str = ""
     loc_flash: str = ""
@@ -80,7 +82,8 @@ class SettingsState(AuthState):
 
     @rx.var
     def loc_suggest_text(self) -> str:
-        return i18n.text(self.language, "loc_use_google", a=self.loc_suggest) if self.loc_suggest else ""
+        key = "loc_use_osm" if self.loc_suggest_src == "osm" else "loc_use_google"
+        return i18n.text(self.language, key, a=self.loc_suggest) if self.loc_suggest else ""
 
     # ---------------------------------------------------------------- load
     async def _load(self) -> str:
@@ -165,28 +168,27 @@ class SettingsState(AuthState):
         """The phone's GPS fills in the shop pin (the owner must be at the shop)."""
         self.locating = True
         self.loc_msg = ""
-        script = (
-            "new Promise((resolve) => {"
-            "if (!navigator.geolocation) { resolve('unavailable'); return; }"
-            "navigator.geolocation.getCurrentPosition((p) => {"
-            "resolve('ok:' + p.coords.latitude.toFixed(6) + ',' + p.coords.longitude.toFixed(6));"
-            "}, (e) => resolve(e && e.code === 1 ? 'denied' : 'unavailable'),"
-            "{ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });"
-            "})"
-        )
-        return rx.call_script(script, callback=SettingsState.location_done)
+        self.loc_error = ""
+        return rx.call_script(geo.locate_script(precise_first=True), callback=SettingsState.location_done)
 
     @rx.event
     def location_done(self, result: str):
         self.locating = False
-        if isinstance(result, str) and result.startswith("ok:"):
-            lat, _, lng = result[3:].partition(",")
-            self.loc_lat, self.loc_lng, self.loc_place_id = lat, lng, ""
-            self.loc_suggest = ""
-            self.loc_flash = ""
-            self.loc_msg = i18n.text(self.language, "set_loc_got")
+        lang = self.language
+        fix = geo.parse_fix(result)
+        if fix is None:
+            self.loc_error = i18n.text(lang, f"set_loc_{geo.fix_problem(result)}")
+            return
+        lat, lng, metres = fix
+        self.loc_lat, self.loc_lng, self.loc_place_id = f"{lat:.6f}", f"{lng:.6f}", ""
+        self.loc_suggest = ""
+        self.loc_flash = ""
+        if metres > geo.ROUGH_METRES:
+            self.loc_msg = i18n.text(lang, "set_loc_rough", m=str(metres))
+        elif metres > 0:
+            self.loc_msg = i18n.text(lang, "set_loc_got_acc", m=str(metres))
         else:
-            self.loc_msg = i18n.text(self.language, "set_loc_denied")
+            self.loc_msg = i18n.text(lang, "set_loc_got")
 
     @rx.event
     def set_loc(self, key: str, value: str):
@@ -203,19 +205,54 @@ class SettingsState(AuthState):
 
     @rx.event
     def loc_search(self):
-        """Ask the map to find the typed address (Google's Geocoding API runs in the browser)."""
+        """Find the typed address. Numbers or a full Google Maps link are used as they are. With the Google
+        map on, Google finds the place in the browser; with no Google key (or Google refusing it) the
+        address is looked up on OpenStreetMap instead, so the search never just says "key missing"."""
         lang = self.language
         query = self.loc_query.strip() or self.loc_address.strip()
-        if not self.edit_map_on:
-            self.loc_error = i18n.text(lang, "loc_need_key")
-            return
         if not query:
             self.loc_error = i18n.text(lang, "loc_query_empty")
             return
         self.loc_query = query
         self.loc_error = ""
+        self.loc_msg = ""
         self.map_notice = ""
-        self.loc_nonce += 1
+        pasted = geo.parse_coordinates(query)
+        if pasted is not None:
+            self.loc_lat, self.loc_lng, self.loc_place_id = f"{pasted[0]:.6f}", f"{pasted[1]:.6f}", ""
+            self.loc_suggest = ""
+            self.loc_flash = ""
+            self.loc_msg = i18n.text(lang, "loc_got_pasted")
+            return
+        if geo.is_short_map_link(query):
+            self.loc_error = i18n.text(lang, "loc_short_link")
+            return
+        if self.edit_map_on:
+            self.loc_nonce += 1
+            return
+        self.searching = True
+        return rx.call_script(geo.place_search_script(query), callback=SettingsState.place_found)
+
+    @rx.event
+    def place_found(self, result: str):
+        """OpenStreetMap answered (used when the Google map is off)."""
+        self.searching = False
+        lang = self.language
+        place = geo.parse_place(result)
+        if place is None:
+            self.loc_error = i18n.text(lang, "loc_none_osm" if result == "none" else "loc_search_failed")
+            return
+        lat, lng, name = place
+        self.loc_lat, self.loc_lng, self.loc_place_id = f"{lat:.6f}", f"{lng:.6f}", ""
+        self.loc_flash = ""
+        self.loc_error = ""
+        if name and not self.loc_address.strip():
+            self.loc_address = name[:400]
+            self.loc_suggest = ""
+        else:
+            self.loc_suggest = name if name and name != self.loc_address.strip() else ""
+            self.loc_suggest_src = "osm"
+        self.loc_msg = i18n.text(lang, "loc_found_osm")
 
     @rx.event
     def map_picked(self, lat: str, lng: str, address: str, place_id: str):
@@ -230,6 +267,7 @@ class SettingsState(AuthState):
             self.loc_suggest = ""
         else:
             self.loc_suggest = address if address and address != self.loc_address.strip() else ""
+            self.loc_suggest_src = "google"
 
     @rx.event
     def use_suggested_address(self):

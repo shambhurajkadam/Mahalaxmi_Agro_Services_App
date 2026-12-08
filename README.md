@@ -30,7 +30,7 @@ browser or on the phone, so every device sees the same data.
 | `/admin/customers` | Owner, staff with Customers or Billing | Customers, what each owes, take a payment (cash / online, needs the Credit permission). |
 | `/admin/inbox` | Owner, staff | Farmer enquiries (call / WhatsApp / mark done), customer reviews (hide / show), alerts. |
 | `/admin/staff` | Owner | Create a staff login, choose what each person may do, reset password, switch an account off. |
-| `/admin/settings` | Owner | Shop name, phone, opening hours, licences, show exact stock quantity to farmers (on/off), **Shop location** (search on Google Maps, click the map or drag the pin, or use the phone's GPS; saved in `shop_settings`), **Invoice settings** (GSTIN, GST on/off, tax included or added, rounding, payment details, terms, thank-you line), expiry-alert days, categories. |
+| `/admin/settings` | Owner | Shop name, phone, opening hours, licences, show exact stock quantity to farmers (on/off), **Shop location** (search on Google Maps, click the map or drag the pin, or use the phone's GPS; saved in `shop_settings`. With no Google key the address search uses OpenStreetMap, and numbers or a full Google Maps link can be pasted into the search box), **Invoice settings** (GSTIN, GST on/off, tax included or added, rounding, payment details, terms, thank-you line), expiry-alert days, categories. |
 
 ## How it is kept safe
 
@@ -137,11 +137,35 @@ What only the owner can do (the app cannot do these):
 
 Not covered: individual product pages are not in the sitemap (their list is read live from the database), and all product pages share one title.
 
+## Shop location on a phone (what works, what does not)
+
+* **Use my current location** asks the phone's GPS (precise first, then the network position). It needs the phone's Location switched on and the
+  browser allowed to use it. The owner is told which of these failed: permission blocked (with the steps to allow it), position not found, or too
+  slow (it always answers within 45 seconds, so the button never stays stuck). A fix worse than 150 m is used but flagged. It does not work
+  inside an in-app browser that blocks location (open the link in Chrome instead).
+* **Search**: with the Google key and a working Google map, Google finds the place. Without a key (or if Google refuses it) the search asks
+  OpenStreetMap (Nominatim, India only, one request per button press, the best match) and says so; check the spot with "Open in Google Maps" before
+  saving. Pasting `17.1234, 74.5678` or a full Google Maps link into the search box is read directly, no lookup. Short links (`maps.app.goo.gl`) cannot
+  be read from a browser, and the owner is told that.
+* Nothing is invented: every pin comes from the phone, from OpenStreetMap, or from what the owner typed or pasted.
+
+## Updates ("A new version is ready")
+
+Phones that keep the app open or installed from the browser do not notice a new deploy by themselves. `assets/update.js` (loaded on every page)
+asks `/version.json` a few seconds after the page opens, every 10 minutes while it is visible, and when the app is brought back to the front. When the
+version differs from the one the page was loaded with, a bar says **"A new version is ready. Update now / Later"**. Nothing reloads by itself, so a
+bill that is half written is never lost. **Check for updates** buttons (owner menu, farmer footer) say "You have the latest version" or show the bar.
+
+`serve.py` writes `/version.json` and adds `<meta name="app-version">` to every page when the server starts. The version is the first 10 characters
+of `RENDER_GIT_COMMIT` (Render sets it), or a fingerprint of the built files when that is missing. Every deploy therefore announces itself.
+See `mahalaxmi_agro/appversion.py`.
+
 ## Tests
 
 ```
 python tests/test_units.py                       # unit checks, no network (money maths, payment rules, PDF, translations)
 python tests/test_seo.py                         # robots.txt, sitemap set-up, noindex, shop details for Google, Search Console tag
+python tests/test_update.py                      # app version, version.json, the update checker's texts and where its buttons are
 python tests/mock_backend.py 54321 &             # a fake Supabase with obviously fake data
 SUPABASE_URL=http://127.0.0.1:54321 PROFILE_REFRESH_SECONDS=2 GOOGLE_MAPS_API_KEY=TESTKEY-not-a-real-key \
   reflex run --env prod --single-port --backend-port 3000 &
@@ -149,8 +173,9 @@ python tests/e2e_v3.py        # catalogue, stock, staff, enquiries, reviews, set
 python tests/e2e_v5.py        # invoices, payments, PDF, print, share, dashboard, settings, permissions, photo gallery
 python tests/e2e_guards.py    # billing guard rails, customers, who may bill
 python tests/e2e_maps.py      # Find our shop + Shop location (Google Maps replaced by tests/fake_google_maps.js)
+python tests/e2e_update.py    # 'A new version is ready' bar and Check for updates (the server's /version.json is faked)
 # stop the app, start it again WITHOUT GOOGLE_MAPS_API_KEY, then:
-python tests/e2e_maps_nokey.py
+python tests/e2e_maps_nokey.py   # also: owner language buttons on a phone, GPS refused/slow/indoors, address search without a key
 ```
 
 The browser test covers: owner adds a product with photos and farmers see it; owner changes stock and price and

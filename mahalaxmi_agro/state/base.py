@@ -5,7 +5,7 @@ from urllib.parse import quote_plus
 
 import reflex as rx
 
-from .. import config, i18n, supa
+from .. import config, geo, i18n, supa
 
 
 MAP_FAILED = ("nokey", "auth_failed", "load_failed")
@@ -188,33 +188,28 @@ class BaseState(rx.State):
 
     @rx.event
     def find_distance(self):
-        """Ask the browser for the visitor's GPS position and measure the straight line to the shop."""
+        """Ask the browser for the visitor's position and measure the straight line to the shop.
+        A quick, coarse fix is enough here (distance in km), so the network position is tried first."""
         if not self.map_has_pin:
             return
         self.locating = True
         self.distance_msg = ""
         self.distance_err = ""
-        lat, lng = float(self.shop_lat), float(self.shop_lng)
-        script = (
-            "new Promise((resolve) => {"
-            "if (!navigator.geolocation) { resolve('unavailable'); return; }"
-            "navigator.geolocation.getCurrentPosition((p) => {"
-            f"const a = {lat!r}, b = {lng!r}, r = Math.PI / 180, R = 6371.0088;"
-            "const dLat = (a - p.coords.latitude) * r, dLng = (b - p.coords.longitude) * r;"
-            "const h = Math.sin(dLat / 2) ** 2 + Math.cos(p.coords.latitude * r) * Math.cos(a * r) * Math.sin(dLng / 2) ** 2;"
-            "resolve('km:' + (2 * R * Math.asin(Math.sqrt(h))).toFixed(1));"
-            "}, (e) => resolve(e && e.code === 1 ? 'denied' : 'unavailable'),"
-            "{ enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });"
-            "})"
-        )
-        return rx.call_script(script, callback=BaseState.distance_done)
+        return rx.call_script(geo.locate_script(precise_first=False, max_age_ms=60000), callback=BaseState.distance_done)
 
     @rx.event
     def distance_done(self, result: str):
         self.locating = False
-        if isinstance(result, str) and result.startswith("km:"):
-            self.distance_msg = i18n.text(self.language, "distance_result", km=result[3:])
-        elif result == "denied":
+        fix = geo.parse_fix(result)
+        if fix is not None:
+            try:
+                shop = float(self.shop_lat), float(self.shop_lng)
+            except ValueError:
+                self.distance_err = i18n.text(self.language, "location_unavailable")
+                return
+            km = geo.haversine_km(fix[0], fix[1], shop[0], shop[1])
+            self.distance_msg = i18n.text(self.language, "distance_result", km=f"{km:.1f}")
+        elif geo.fix_problem(result) == "denied":
             self.distance_err = i18n.text(self.language, "location_denied")
         else:
             self.distance_err = i18n.text(self.language, "location_unavailable")
