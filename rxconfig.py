@@ -14,6 +14,6 @@ config = rx.Config(
                 has_background=False,
             )
         ),
-        rx.plugins.SitemapPlugin(),
+        rx.plugins.SitemapPlugin(trailing_slash="always"),  # the server redirects /find-shop to /find-shop/, so list the final address
     ],
 )

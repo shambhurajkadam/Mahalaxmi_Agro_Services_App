@@ -101,6 +101,7 @@ The repository has a `Dockerfile`. Create a **Web Service** on Render from this 
   | `GOOGLE_MAPS_API_KEY` (or `VITE_GOOGLE_MAPS_API_KEY`) | Browser key for the interactive Google map and address search. Read at start-up and sent to the visitor's browser; never saved in the code. Without it the farmer page shows the plain Google embed and the owner sees a note. |
   | `GOOGLE_MAPS_MAP_ID` | Optional cloud map style id (default `DEMO_MAP_ID`). |
   | `PROFILE_REFRESH_SECONDS` | How often a signed-in person's permissions are re-read (default 20). |
+  | `GOOGLE_SITE_VERIFICATION` | Optional. The code Google Search Console gives you ("HTML tag" method; only the `content` value). Added to the home page when the server starts. |
 * Free instances sleep after 15 minutes without a visit and take about a minute to wake. A paid instance does not.
 
 ## Google Maps setup (once, about 10 minutes)
@@ -119,10 +120,28 @@ A Maps browser key is public by nature (every visitor's browser receives it), so
    Farmers see it at once on **Find our shop**. Check the page: if the map says the key was refused, the referrer
    in step 3 does not match the address you opened.
 
+## Showing up in Google (search)
+
+What the app does by itself (see `mahalaxmi_agro/seo.py`, run by `serve.py` at start-up):
+- `robots.txt` lets search engines read the public pages and keeps them out of `/admin`; it names the sitemap.
+- `sitemap.xml` lists only the public pages (home, Find our shop, Gallery). Owner pages and the sign-in page are left out and carry a `noindex` tag.
+- The home page carries the shop's name, phone and address (schema.org `Store`) so Google can understand it. Only facts the shop gave are used.
+- Every page has one preview picture (WhatsApp, Facebook, Google) and a title; the public pages have a description.
+
+What only the owner can do (the app cannot do these):
+1. Google Search Console (search.google.com/search-console): add the site as a "URL prefix" property, choose the "HTML tag" method,
+   copy the `content` value into Render as `GOOGLE_SITE_VERIFICATION`, redeploy, press Verify, then submit `https://<your-site>/sitemap.xml`.
+2. A Google Business Profile for the shop (business.google.com) with the real address and phone. This is what puts the shop on Google Maps and in name searches.
+3. Patience: after submitting, Google usually needs days to a few weeks. Searching only "Mahalaxmi" will not work: many shops share that name.
+   Search "Mahalaxmi Agro Services Wathar Phata".
+
+Not covered: individual product pages are not in the sitemap (their list is read live from the database), and all product pages share one title.
+
 ## Tests
 
 ```
 python tests/test_units.py                       # unit checks, no network (money maths, payment rules, PDF, translations)
+python tests/test_seo.py                         # robots.txt, sitemap set-up, noindex, shop details for Google, Search Console tag
 python tests/mock_backend.py 54321 &             # a fake Supabase with obviously fake data
 SUPABASE_URL=http://127.0.0.1:54321 PROFILE_REFRESH_SECONDS=2 GOOGLE_MAPS_API_KEY=TESTKEY-not-a-real-key \
   reflex run --env prod --single-port --backend-port 3000 &
