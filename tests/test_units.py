@@ -197,6 +197,29 @@ if shutil.which("pdftotext"):
     check("pdf: carries the invoice number, customer, totals, payment details and amount in words",
           all(t in text for t in ("MAS-2026-0001", "Urea", "Neem Oil", "900", "PP123456789", "PhonePe", "Nine Hundred")), text[:600])
 
+# --- the bill is A5 (148 x 210 mm), also with GST, many lines, long Marathi text, several receipts and a cancelled stamp
+def _pdf_info(raw: bytes):
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as fh:
+        fh.write(raw); fh.flush()
+        out = subprocess.run(["pdfinfo", fh.name], capture_output=True, text=True).stdout
+        txt = subprocess.run(["pdftotext", "-layout", fh.name, "-"], capture_output=True, text=True).stdout
+    w, h = (float(x) for x in re.search(r"Page size:\s+([\d.]+) x ([\d.]+) pts", out).groups())
+    return round(w / 72 * 25.4), round(h / 72 * 25.4), int(re.search(r"Pages:\s+(\d+)", out).group(1)), txt
+if shutil.which("pdfinfo") and shutil.which("pdftotext"):
+    w_, h_, n_, t_ = _pdf_info(pdf_bytes)
+    check("pdf A5: an ordinary bill is one A5 portrait page (148 x 210 mm)", (w_, h_, n_) == (148, 210, 1), (w_, h_, n_))
+    _gst = {**_inv, "gst_enabled": True, "shop_gstin": "27ABCDE1234F1Z5", "tax_total": 120.5, "grand_total": 123456, "paid_amount": 20000, "balance_amount": 103456, "payment_status": "partial",
+            "customer_name": "श्री. रामचंद्र दत्तात्रय पाटील आणि मंडळी कृषी", "customer_address": "मु. पो. वाठार निंबाळकर, ता. फलटण, जि. सातारा 415523",
+            "notes": "Delivery by tempo.", "payment_details": "UPI: shop@upi", "terms": "Goods once sold will not be taken back."}
+    _many = [dict(line_no=i, product_name=f"Product number {i} long name Ampligo", variant_label="250 ml", unit="bottle", quantity=i, rate=1234.5, discount_amount=0, tax_rate=18, taxable_amount=100,
+                  tax_amount=18.25, line_total=12345.5) for i in range(1, 14)]
+    _rcs = [dict(receipt_no=f"RCP-2026-0000{i}", payment_date="2026-12-07", cash_amount=5000, online_amount=1000 * i, online_type="google_pay", utr=f"UTR1234567890{i}", status="active") for i in (1, 2, 3)]
+    w_, h_, n_, t_ = _pdf_info(build_invoice_pdf({"invoice": _gst, "items": _many, "payments": _rcs}))
+    check("pdf A5: 13 GST lines, 3 receipts, notes and terms run over several A5 pages and nothing is lost",
+          (w_, h_) == (148, 210) and 2 <= n_ <= 4 and all(x in t_ for x in ("1,23,456.00", "Product number 13", "RCP-2026-00003", "Delivery by tempo", "shop@upi", "Goods once sold", "Authorized Signature", "GSTIN: 27ABCDE1234F1Z5")), (w_, h_, n_, t_[:300]))
+    w_, h_, n_, t_ = _pdf_info(build_invoice_pdf({"invoice": {**_inv, "status": "cancelled"}, "items": _items, "payments": _pays}))
+    check("pdf A5: a cancelled bill is one A5 page and says Cancelled", (w_, h_, n_) == (148, 210, 1) and "Cancelled invoice" in t_ and "CANCELLED" in t_, (w_, h_, n_, t_[:200]))
+
 # --- phone location and place search (geo.py)
 from mahalaxmi_agro import geo
 check("geo: an 'ok:' answer gives latitude, longitude and metres", geo.parse_fix("ok:17.680500,74.018300,35") == (17.6805, 74.0183, 35))

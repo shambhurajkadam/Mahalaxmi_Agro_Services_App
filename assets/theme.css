@@ -483,7 +483,7 @@ a.p-img { text-decoration: none; }
 /* the invoice itself (paper: always light, so it prints and reads the same in dark mode) */
 .inv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
 .inv-sheet { --i-green: #14532d; --i-gold: #d4af37; --i-cream: #fbf8ee; --i-grey: #f1f4f1; --i-ink: #10261a; --i-ink2: #46604f; --i-line: #dfe8e1;
-  position: relative; background: #fff; color: var(--i-ink); max-width: 860px; margin: 0 auto 18px; border: 1px solid var(--mah-line); border-radius: 12px; overflow: hidden;
+  position: relative; background: #fff; color: var(--i-ink); max-width: 640px; margin: 0 auto 18px; border: 1px solid var(--mah-line); border-radius: 12px; overflow: hidden;
   box-shadow: 0 2px 10px rgba(0,0,0,.08); font-size: .95rem; line-height: 1.4; }
 .inv-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 16px 18px; background: var(--i-green); color: #fff; border-bottom: 4px solid var(--i-gold); }
 .inv-logo { width: 78px; height: 78px; border-radius: 50%; background: #fff; object-fit: cover; }
@@ -553,7 +553,7 @@ a.p-img { text-decoration: none; }
 .au-top { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 
 @media print {
-  @page { size: A4; margin: 8mm; }
+  @page { size: A5; margin: 5mm; }
   html, body { background: #fff !important; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .no-print, .adm-side, .adm-head, .banner, .topbar, .upd-bar, .upd-toast { display: none !important; }
@@ -563,6 +563,46 @@ a.p-img { text-decoration: none; }
   .inv-table-wrap { overflow: visible; }
   .inv-table { min-width: 0; }
   .inv-table tr, .rc, .inv-totals, .inv-signbox { break-inside: avoid; }
+  /* A5 paper: the same bill, a little smaller, so an ordinary bill stays on one page (the phone rules above must not
+     squeeze it into one column: the paper is wide enough for three boxes and two columns) */
+  .inv-sheet { font-size: 10.5px; line-height: 1.3; }
+  .inv-head { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 8px 10px; border-bottom-width: 3px; }
+  .inv-logo, .inv-head .inv-logo { width: 48px; height: 48px; }
+  .inv-title-box { grid-column: auto; display: block; text-align: right; }
+  .inv-shop { font-size: 14px; }
+  .inv-shop-line { font-size: 9.5px; margin-top: 1px; }
+  .inv-title { font-size: 17px; }
+  .inv-number { font-size: 11px; margin-top: 3px; }
+  .inv-tag { font-size: 9px; margin-top: 3px; padding: 1px 8px; }
+  .inv-body { padding: 8px 10px 2px; }
+  .inv-boxes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); gap: 6px; margin-bottom: 8px; }
+  .inv-boxes .inv-kv { font-size: 9.5px; }
+  .inv-boxes .inv-kv .v { white-space: nowrap; }
+  .inv-box { padding: 4px 8px; border-left-width: 3px; }
+  .inv-cap { font-size: 8px; margin-bottom: 1px; }
+  .inv-cust { font-size: 11.5px; }
+  .inv-kv { gap: 6px; padding: 0; }
+  .inv-table-wrap { margin-bottom: 8px; }
+  .inv-table { font-size: 10px; }
+  .inv-table th { padding: 4px 5px; font-size: 9px; }
+  .inv-table td { padding: 4px 5px; }
+  .inv-table .pl { font-size: 9px; }
+  .inv-table .u { display: table-cell; }
+  .inv-table .qu { display: none; }
+  .inv-bottom { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 8px; margin-bottom: 6px; }
+  .inv-words { margin-bottom: 6px; }
+  .inv-paybox { padding: 4px 8px; }
+  .inv-totals .inv-kv { padding: 2px 8px; }
+  .inv-grand, .inv-paid, .inv-bal { padding: 4px 8px; font-size: 10.5px; }
+  .inv-grand { font-size: 12px; }
+  .inv-receipts { margin-bottom: 6px; }
+  .rc, .rc .muted, .rc-amts { font-size: 9.5px; }
+  .rc { padding: 4px 0; }
+  .inv-note { margin-bottom: 6px; }
+  .inv-signbox { gap: 18px; margin: 8px 0 6px; }
+  .inv-sign { width: 150px; font-size: 9px; }
+  .inv-foot { padding: 6px 10px; font-size: 10.5px; }
+  .inv-watermark { font-size: 64px; }
 }
 
 /* photo gallery (farmers) */

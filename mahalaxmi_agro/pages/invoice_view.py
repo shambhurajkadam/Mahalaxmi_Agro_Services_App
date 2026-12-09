@@ -1,4 +1,4 @@
-"""One invoice on screen: the A4-style sheet, payments, corrections, and the Print / Download PDF / Share / WhatsApp buttons."""
+"""One invoice on screen: the A5-style sheet, payments, corrections, and the Print / Download PDF / Share / WhatsApp buttons."""
 
 from __future__ import annotations
 

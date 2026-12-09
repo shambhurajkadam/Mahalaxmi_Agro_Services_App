@@ -24,7 +24,7 @@ browser or on the phone, so every device sees the same data.
 | `/find-shop` | Anyone | **Find our shop**: Google map with the owner's saved pin, address, call, Get directions, Open in Maps, and "How far am I" (asks the phone for its position only when tapped; if refused, directions still work). Without a Google key it shows the plain Google embed. |
 | `/gallery` | Anyone | **Photo gallery**: categories, photo cards, full-screen viewer with swipe, pinch / double-tap / button zoom, arrow keys. Shows published photos only and follows changes live. |
 | `/admin/billing` | Owner, staff with Billing | New bill: search products, several lines with quantity, line discounts (needs the Discount permission), customer or walk-in, **payment: Cash / Online / Both / Pay later** (online type + transaction ID + date), notes. Issues invoice `MAS-YYYY-NNNN` and a receipt `RCP-YYYY-NNNNN`. The database prices the bill and takes the stock out. |
-| `/admin/invoices` and `/admin/invoices/<id>` | Owner, staff with Billing | Invoice history with search (number, customer, phone) and filters (status, dates). The invoice page is the A4 paper: **Print**, **Download PDF** (named by invoice number), **Share PDF / WhatsApp**, payment details, receipts, add payment, correct details, cancel (owner), full audit trail. |
+| `/admin/invoices` and `/admin/invoices/<id>` | Owner, staff with Billing | Invoice history with search (number, customer, phone) and filters (status, dates). The invoice page is the A5 paper (148 x 210 mm): **Print**, **Download PDF** (named by invoice number), **Share PDF / WhatsApp**, payment details, receipts, add payment, correct details, cancel (owner), full audit trail. |
 | `/admin/payments` | Owner, staff with Billing | Payment dashboard (collected today / this month / selected period, outstanding credit, daily chart, cash vs online types, table view) and searchable payment history with filters; every receipt opens with its change history. |
 | `/admin/gallery` | Owner, staff with Gallery | Upload several photos at once (shrunk to fit a phone), edit title / description / category, replace the picture, publish or hide, feature, reorder, delete; owner manages categories. New photos start hidden. |
 | `/admin/customers` | Owner, staff with Customers or Billing | Customers, what each owes, take a payment (cash / online, needs the Credit permission). |
@@ -164,7 +164,7 @@ See `mahalaxmi_agro/appversion.py`.
 
 Every saved bill in **Invoices** (and in the recent bills on the Billing screen) has a **Print** button. It opens the bill with `?print=1`; the invoice
 screen (`state/invoice_view.py`, `PRINT_WHEN_READY`) waits until the sheet is on screen, drops `?print=1` from the address (so reloading does not print
-again) and asks the browser to print, the same A4 layout as the Print button on the bill itself. On a phone the browser's print window also offers Save as PDF.
+again) and asks the browser to print, the same A5 layout as the Print button on the bill itself. On a phone the browser's print window also offers Save as PDF.
 
 ## Purchase bill when adding a product
 

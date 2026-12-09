@@ -39,6 +39,13 @@ def pdf_pages(path):
     return int(re.search(r"Pages:\s+(\d+)", out).group(1))
 
 
+def pdf_size_mm(path):
+    """(width, height) of the first page in whole millimetres, e.g. (148, 210) for A5 portrait."""
+    out = subprocess.run(["pdfinfo", path], capture_output=True, text=True).stdout
+    m = re.search(r"Page size:\s+([\d.]+) x ([\d.]+) pts", out)
+    return (round(float(m.group(1)) / 72 * 25.4), round(float(m.group(2)) / 72 * 25.4)) if m else None
+
+
 def open_page(ctx, path, ready):
     pg = ctx.new_page()
     pg.goto(BASE + path)
@@ -149,10 +156,11 @@ with sync_playwright() as p:
           and ow.locator("#invoice-sheet").is_visible(), [ow.locator(".adm-side").is_visible(), ow.locator("#inv-print").is_visible()])
     with tempfile.TemporaryDirectory() as td:
         pp = os.path.join(td, "print.pdf")
-        ow.pdf(path=pp, format="A4", print_background=True, prefer_css_page_size=True)
+        ow.pdf(path=pp, print_background=True, prefer_css_page_size=True)
         txt = pdf_text(pp)
-        check("T4 print: A4 print output is one page with the invoice and no app menu", pdf_pages(pp) == 1 and f"MAS-{YEAR}-0001" in txt and "Dashboard" not in txt
+        check("T4 print: A5 print output is one page with the invoice and no app menu", pdf_pages(pp) == 1 and f"MAS-{YEAR}-0001" in txt and "Dashboard" not in txt
               and "Print" not in txt, (pdf_pages(pp), txt[:300]))
+        check("T4 print: the paper is A5 portrait (148 x 210 mm)", pdf_size_mm(pp) == (148, 210), pdf_size_mm(pp))
         subprocess.run(["pdftoppm", "-r", "60", "-png", pp, f"{SHOTS}/v5_print"], check=False)
     ow.emulate_media(media="screen")
 
@@ -165,8 +173,9 @@ with sync_playwright() as p:
     d.save_as(dpath)
     head = open(dpath, "rb").read(5)
     t = pdf_text(dpath)
-    check("T5 download: a real PDF (A4) with number, shop, items, payment details",
+    check("T5 download: a real PDF with number, shop, items, payment details",
           head == b"%PDF-" and f"MAS-{YEAR}-0001" in t and "TEST Urea" in t and "PP123456789" in t and "900" in t and "PhonePe" in t, t[:600])
+    check("T5 download: the PDF is A5 portrait (148 x 210 mm), one page", pdf_size_mm(dpath) == (148, 210) and pdf_pages(dpath) == 1, (pdf_size_mm(dpath), pdf_pages(dpath)))
     subprocess.run(["pdftoppm", "-r", "70", "-png", dpath, f"{SHOTS}/v5_pdf"], check=False)
 
     # T6 share
