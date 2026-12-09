@@ -67,6 +67,8 @@ CATALOG_REFRESH_SECONDS = 10
 DASHBOARD_REFRESH_SECONDS = 60
 GALLERY_REFRESH_SECONDS = 45 * 60  # also renews the short-lived photo links (valid for 2 hours)
 HTTP_TIMEOUT_SECONDS = 8.0
+# Sending an invoice on WhatsApp (PDF upload + message) can take longer than an ordinary database call.
+FUNCTION_TIMEOUT_SECONDS = float(_env("FUNCTION_TIMEOUT_SECONDS", "60"))
 # How long a signed-in team member's role and permissions are trusted before they are read again,
 # so a change made by the owner reaches staff who are already signed in.
 PROFILE_REFRESH_SECONDS = float(_env("PROFILE_REFRESH_SECONDS", "20"))

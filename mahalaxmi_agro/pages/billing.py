@@ -164,6 +164,48 @@ def customer_panel() -> rx.Component:
     )
 
 
+def whatsapp_block() -> rx.Component:
+    """The WhatsApp number for this bill. Shown only when WhatsApp sending is set up in Settings."""
+    return rx.cond(
+        S.wa_on,
+        rx.el.div(
+            rx.el.h3(rx.icon("message-circle", size=18), TR["wa_bill_title"], class_name="band-sub"),
+            rx.el.div(
+                rx.el.label(TR["wa_number"], html_for="bill-wa-number"),
+                rx.el.input(
+                    id="bill-wa-number", value=S.wa_number, on_change=S.set_wa_number, input_mode="tel", autocomplete="off",
+                    placeholder="+91 98765 43210", max_length=20,
+                ),
+                class_name="field",
+            ),
+            rx.cond(
+                (S.wa_registered != "") & S.wa_has_text & ~S.wa_need_consent & ~S.wa_invalid,
+                rx.el.div(rx.icon("circle-check", size=14), TR["wa_registered_ok"], class_name="muted wa-ok", id="bill-wa-registered"),
+            ),
+            rx.cond(S.wa_invalid, rx.el.div(TR["wa_err_invalid_whatsapp_number"], class_name="inline-bad", role="alert", id="bill-wa-invalid")),
+            rx.cond(~S.wa_has_text, rx.el.div(TR["wa_bill_no_number"], class_name="credit-note", id="bill-wa-warning")),
+            rx.cond(
+                S.wa_need_consent,
+                rx.el.label(
+                    rx.el.input(type="checkbox", id="bill-wa-consent", checked=S.wa_consent, on_change=S.set_wa_consent, class_name="chk"),
+                    TR["wa_consent_label"],
+                    class_name="chk-row",
+                ),
+            ),
+            rx.cond(
+                S.wa_show_remember,
+                rx.el.label(
+                    rx.el.input(type="checkbox", id="bill-wa-remember", checked=S.wa_remember, on_change=S.set_wa_remember, class_name="chk"),
+                    TR["wa_remember_label"],
+                    class_name="chk-row",
+                ),
+            ),
+            rx.cond(S.wa_has_text & ~S.wa_invalid, rx.el.p(S.wa_hint, class_name="muted", id="bill-wa-hint")),
+            class_name="wa-bill",
+        ),
+    )
+
+
 def totals_box() -> rx.Component:
     def row(label_key: str, value, row_id: str, strong: bool = False) -> rx.Component:
         return rx.el.div(rx.el.span(TR[label_key]), rx.el.b(value, id=row_id) if strong else rx.el.span(value, id=row_id), class_name="pf-row")
@@ -187,6 +229,7 @@ def cart_panel() -> rx.Component:
                 rx.el.div(rx.foreach(S.cart, cart_row), class_name="lr-list"),
                 totals_box(),
                 customer_panel(),
+                whatsapp_block(),
                 rx.el.h3(TR["pf_title"], class_name="band-sub"),
                 payment_form(S, due_text=S.total_value),
                 rx.cond(
@@ -214,6 +257,44 @@ def cart_panel() -> rx.Component:
     )
 
 
+def done_whatsapp() -> rx.Component:
+    """What happened to the WhatsApp copy of the bill that was just saved."""
+    return rx.cond(
+        S.done_wa_state != "",
+        rx.el.div(
+            rx.el.div(rx.icon("message-circle", size=18), TR["wa_title"], class_name="done-wa-title"),
+            rx.cond(
+                S.done_wa_state == "none",
+                rx.el.p(TR["wa_done_none"], class_name="muted", id="done-wa-none"),
+            ),
+            rx.cond(
+                S.done_wa_state == "sending",
+                rx.el.p(TR["wa_done_sending"], " ", S.done_wa_number, class_name="muted", role="status", id="done-wa-sending"),
+            ),
+            rx.cond(
+                S.done_wa_sent,
+                rx.el.p(rx.icon("circle-check", size=16), S.done_wa_text, class_name="wa-ok", role="status", id="done-wa-sent"),
+            ),
+            rx.cond(
+                (S.done_wa_state == "failed") | (S.done_wa_state == "unknown"),
+                rx.el.p(S.done_wa_text, class_name="inline-bad", role="alert", id="done-wa-failed"),
+            ),
+            rx.cond(
+                S.done_wa_state == "ready",
+                rx.el.p(TR["wa_done_ready"], " ", S.done_wa_number, class_name="muted", id="done-wa-ready"),
+            ),
+            rx.cond(
+                S.done_wa_can_send,
+                rx.el.button(
+                    rx.icon("send", size=16), rx.cond(S.done_wa_state == "ready", TR["wa_btn_send_invoice"], TR["wa_btn_retry"]),
+                    type="button", on_click=S.send_done_whatsapp, class_name="btn btn-green btn-sm", id="done-wa-send",
+                ),
+            ),
+            class_name="done-wa",
+        ),
+    )
+
+
 def done_panel() -> rx.Component:
     return rx.el.section(
         rx.el.div(rx.icon("circle-check", size=28), TR["bill_saved"], class_name="done-title"),
@@ -223,6 +304,7 @@ def done_panel() -> rx.Component:
         rx.el.div(TR["pf_sum_paid"], ": ", rx.el.b(S.done_paid, id="done-paid")),
         rx.cond(S.done_credit != "", rx.el.div(TR["bill_on_credit"], ": ", rx.el.b(S.done_credit, id="done-credit"))),
         rx.el.p(TR["bill_stock_note"], class_name="muted"),
+        done_whatsapp(),
         rx.el.div(
             rx.el.a(rx.icon("file-text", size=18), TR["inv_open"], href=S.done_href, class_name="btn btn-green", id="done-open"),
             rx.el.button(rx.icon("plus", size=18), TR["bill_new"], type="button", on_click=S.new_bill, class_name="btn btn-line", id="bill-new"),

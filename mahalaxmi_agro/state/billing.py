@@ -15,6 +15,9 @@ from typing import Any, TypedDict
 import reflex as rx
 
 from .. import config, fmt, i18n, supa
+from ..whatsapp import (
+    auto_request_id, display_number, fetch_invoice, new_request_id, normalize_number, result_text, send_invoice_pdf,
+)
 from .auth import AuthState
 from .common import db_error_text, num, stock_badge, stock_status, unit_label
 from .farmer import clean_phone
@@ -145,6 +148,14 @@ class BillingState(AuthState, PaymentFormMixin):
     nc_error: str = ""
     nc_busy: bool = False
 
+    # WhatsApp: is sending set up, and what the person typed for this bill
+    wa_on: bool = False          # sending is set up (Settings -> WhatsApp)
+    wa_auto: bool = False        # ... and invoices go out by themselves after saving
+    wa_number: str = ""
+    wa_consent: bool = False     # "the customer agrees to receive the invoice on WhatsApp"
+    wa_remember: bool = False    # also save the number on the customer
+    wa_registered: str = ""      # the selected customer's registered, agreed number
+
     # shop's invoice rules (read from the database)
     gst_on: bool = False
     gst_incl: bool = True
@@ -157,6 +168,9 @@ class BillingState(AuthState, PaymentFormMixin):
     done_paid: str = ""
     done_credit: str = ""
     done_duplicate: bool = False
+    done_wa_state: str = ""      # '' | none | ready | sending | sent | failed | unknown  (what happened to the WhatsApp copy)
+    done_wa_number: str = ""
+    done_wa_text: str = ""
 
     recent: list[Bill] = []
 
@@ -172,6 +186,8 @@ class BillingState(AuthState, PaymentFormMixin):
     _lines: list[dict[str, str]] = []  # [{variant_id, qty, discount}]
     _key: str = ""  # idempotency key of the invoice being made (a retry cannot bill twice)
     _customers_raw: list[dict[str, Any]] = []
+    _done_wa_confirm: bool = False  # the person confirmed the customer agreed (needed again for Retry)
+    _done_wa_key: str = ""
 
     # ------------------------------------------------------------ computed
     @rx.var
@@ -189,6 +205,43 @@ class BillingState(AuthState, PaymentFormMixin):
     @rx.var
     def can_discount(self) -> bool:
         return self.is_owner or bool(self.perms.get("discount"))
+
+    @rx.var
+    def wa_clean(self) -> str:
+        return normalize_number(self.wa_number)
+
+    @rx.var
+    def wa_has_text(self) -> bool:
+        return self.wa_number.strip() != ""
+
+    @rx.var
+    def wa_invalid(self) -> bool:
+        return self.wa_number.strip() != "" and self.wa_clean == ""
+
+    @rx.var
+    def wa_need_consent(self) -> bool:
+        return self.wa_clean != "" and self.wa_clean != self.wa_registered
+
+    @rx.var
+    def wa_show_remember(self) -> bool:
+        return bool(self.customer_id) and self.wa_need_consent and self.wa_consent
+
+    @rx.var
+    def wa_hint(self) -> str:
+        key = "wa_bill_auto" if self.wa_auto else "wa_bill_manual"
+        return i18n.text(self.language, key)
+
+    @rx.var
+    def done_wa_busy(self) -> bool:
+        return self.done_wa_state == "sending"
+
+    @rx.var
+    def done_wa_sent(self) -> bool:
+        return self.done_wa_state in ("sent", "delivered", "read")
+
+    @rx.var
+    def done_wa_can_send(self) -> bool:
+        return self.done_wa_state in ("ready", "failed", "unknown")
 
     @rx.var
     def has_disc_total(self) -> bool:
@@ -322,6 +375,13 @@ class BillingState(AuthState, PaymentFormMixin):
         except supa.SupabaseError as exc:
             self.list_error = db_error_text(lang, exc)
             return "error"
+        try:  # WhatsApp is optional: a problem reading it must never stop billing
+            wa = await supa.rpc("get_whatsapp_status", {}, token)
+        except supa.SupabaseError:
+            wa = {}
+        wa = wa if isinstance(wa, dict) else {}
+        self.wa_on = bool(wa.get("configured"))
+        self.wa_auto = bool(wa.get("auto_invoice"))
         settings = settings if isinstance(settings, dict) else {}
         self.gst_on = bool(settings.get("gst_enabled"))
         self.gst_incl = settings.get("price_includes_tax", True) is not False
@@ -383,6 +443,7 @@ class BillingState(AuthState, PaymentFormMixin):
     async def load(self):
         self.loading = True
         self.done_invoice = self.done_invoice_id = ""  # coming back to this screen starts a fresh bill
+        self.done_wa_state = ""
         if not self.pf_date:
             self._pf_reset(due=self.pf_due)
         yield
@@ -494,11 +555,19 @@ class BillingState(AuthState, PaymentFormMixin):
         row = next((c for c in self._customers_raw if str(c["id"]) == value), None)
         if row is None:
             self.c_name = self.c_phone = self.c_addr = ""
+            self.wa_registered = self.wa_number = ""
         else:
             self.c_name = str(row.get("name") or "")[:120]
             phone = clean_phone(str(row.get("phone") or ""))
             self.c_phone = phone if len(phone) == 10 else ""
             self.c_addr = str(row.get("village") or "")[:300]
+            saved = normalize_number(row.get("whatsapp_number"))
+            self.wa_registered = saved if saved and row.get("whatsapp_consent") else ""
+            # the agreed number first; else the number saved without agreement; else the phone number as a suggestion
+            first = self.wa_registered or saved or normalize_number(self.c_phone)
+            self.wa_number = display_number(first) if first else ""
+        self.wa_consent = False
+        self.wa_remember = bool(row) and not self.wa_registered
 
     @rx.event
     def set_customer(self, value: str):
@@ -509,9 +578,31 @@ class BillingState(AuthState, PaymentFormMixin):
         if key == "name":
             self.c_name = value[:120]
         elif key == "phone":
+            before = normalize_number(self.c_phone)
             self.c_phone = value[:16]
+            after = normalize_number(self.c_phone)
+            # the WhatsApp number follows the phone number until the person types something else there
+            if not self.wa_registered and (self.wa_number.strip() == "" or normalize_number(self.wa_number) == before):
+                self.wa_number = display_number(after) if after else ""
+                self.wa_consent = False
         elif key == "addr":
             self.c_addr = value[:300]
+
+    @rx.event
+    def set_wa_number(self, value: str):
+        self.wa_number = value[:20]
+        self.wa_consent = False  # the agreement was for the old number
+        self.wa_remember = False
+
+    @rx.event
+    def set_wa_consent(self, on: bool):
+        self.wa_consent = bool(on)
+        if not on:
+            self.wa_remember = False
+
+    @rx.event
+    def set_wa_remember(self, on: bool):
+        self.wa_remember = bool(on)
 
     @rx.event
     def set_note(self, value: str):
@@ -589,6 +680,17 @@ class BillingState(AuthState, PaymentFormMixin):
         if phone and len(phone) != 10:
             self.form_error = i18n.text(lang, "err_invalid_phone")
             return
+        wa_to = ""
+        if self.wa_on and self.wa_has_text:
+            wa_to = self.wa_clean
+            if not wa_to:
+                self.form_error = i18n.text(lang, "wa_err_invalid_whatsapp_number")
+                return
+            if self.wa_need_consent and not self.wa_consent:
+                self.form_error = i18n.text(lang, "wa_err_consent_required")
+                return
+        wa_confirm = bool(wa_to) and self.wa_need_consent and self.wa_consent
+        wa_remember_id = self.customer_id if wa_to and self.wa_need_consent and self.wa_consent and self.wa_remember else ""
         paid = fmt.to_decimal(payment["cash_amount"]) + fmt.to_decimal(payment["online_amount"])
         if total - paid > 0:
             if not self.customer_id:
@@ -646,14 +748,75 @@ class BillingState(AuthState, PaymentFormMixin):
         self.note = ""
         self.customer_id = ""
         self.c_name = self.c_phone = self.c_addr = ""
+        self.wa_number = self.wa_registered = ""
+        self.wa_consent = self.wa_remember = False
         self._pf_reset(due="0")
         self.saving = False
+        # WhatsApp copy of the invoice: nothing is sent for a bill that was already issued before (a repeated Save)
+        self.done_wa_number, self.done_wa_text, self._done_wa_confirm, self._done_wa_key = wa_to, "", wa_confirm, ""
+        if not self.wa_on or self.done_duplicate:
+            self.done_wa_state = ""
+        elif not wa_to:
+            self.done_wa_state = "none"
+        else:
+            self.done_wa_state = "sending" if self.wa_auto else "ready"
+        yield
+        if wa_remember_id and wa_to:
+            try:  # best effort: remembering the number must never get in the way of the bill
+                await supa.rpc("set_customer_whatsapp", {"p_customer_id": wa_remember_id, "p_number": wa_to, "p_consent": True}, token)
+            except supa.SupabaseError:
+                pass
         await self._load()
+        if self.done_wa_state == "sending":
+            yield
+            await self._send_done_whatsapp(source="auto")
+
+    # --------------------------------------------- the WhatsApp copy of the bill just issued
+    async def _send_done_whatsapp(self, *, source: str) -> None:
+        lang = self.language
+        invoice_id, number = self.done_invoice_id, self.done_wa_number
+        token = await self.token()
+        if not (invoice_id and number and token):
+            self.done_wa_state = "failed"
+            self.done_wa_text = i18n.text(lang, "err_session")
+            return
+        if source == "auto":
+            request_id = auto_request_id("invoice", invoice_id)
+        else:
+            request_id = self._done_wa_key = self._done_wa_key or new_request_id()
+        try:
+            data = await fetch_invoice(invoice_id, token)
+        except supa.SupabaseError as exc:
+            self.done_wa_state, self.done_wa_text = "failed", db_error_text(lang, exc)
+            return
+        out = await send_invoice_pdf(
+            token, data, to=number, kind="invoice", request_id=request_id, source=source, consent_confirmed=self._done_wa_confirm,
+        )
+        if out["unknown"]:
+            self.done_wa_state, self.done_wa_text = "unknown", i18n.text(lang, "wa_err_network")
+            return
+        self._done_wa_key = ""
+        self.done_wa_text = result_text(lang, out, number)
+        if out["ok"]:
+            self.done_wa_state = out["status"] if out["status"] in ("sending", "sent", "delivered", "read") else "sent"
+        else:
+            self.done_wa_state = "failed"
+
+    @rx.event
+    async def send_done_whatsapp(self):
+        """The Send / Retry button under a saved bill."""
+        if self.done_wa_state not in ("ready", "failed", "unknown") or not self.done_wa_number:
+            return
+        retry = self.done_wa_state == "failed"
+        self.done_wa_state = "sending"
+        yield
+        await self._send_done_whatsapp(source="retry" if retry else "manual")
 
     @rx.event
     def new_bill(self):
         self.done_invoice = ""
         self.done_invoice_id = ""
+        self.done_wa_state = ""
 
 
 def _when(value: Any) -> str:

@@ -26,6 +26,7 @@ from .state.gallery import GalleryState
 from .state.gallery_admin import GalleryAdminState
 from .state.invoice_view import InvoiceViewState
 from .state.invoice_settings import InvoiceSettingsState
+from .state.whatsapp_settings import WhatsAppSettingsState
 from .state.invoices import InvoicesState
 from .state.payments import PaymentsState
 from .state import AuthState, BillingState, CustomersState, CatalogState, DashboardState, ProductFormState, InboxState, ProductsState, ProductState, SettingsState, StaffState, StockState
@@ -72,7 +73,7 @@ app.add_page(product_form_page, route="/admin/products/edit", title=f"Product | 
 app.add_page(stock_page, route="/admin/stock", title=f"Stock | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=StockState.load)
 app.add_page(inbox_page, route="/admin/inbox", title=f"Enquiries | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=InboxState.load)
 app.add_page(staff_page, route="/admin/staff", title=f"Staff | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=StaffState.load)
-app.add_page(settings_page, route="/admin/settings", title=f"Settings | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=[SettingsState.load, InvoiceSettingsState.load])
+app.add_page(settings_page, route="/admin/settings", title=f"Settings | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=[SettingsState.load, InvoiceSettingsState.load, WhatsAppSettingsState.load])
 app.add_page(billing_page, route="/admin/billing", title=f"Billing | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=BillingState.load)
 app.add_page(customers_page, route="/admin/customers", title=f"Customers | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=CustomersState.load)
 app.add_page(invoices_page, route="/admin/invoices", title=f"Invoices | {SHOP_TITLE}", image=OG_IMAGE, meta=NOINDEX, context=HIDE_FROM_SITEMAP, on_load=InvoicesState.load)

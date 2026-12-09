@@ -247,6 +247,184 @@ def audit_panel() -> rx.Component:
     )
 
 
+# ------------------------------------------------------------------ WhatsApp delivery
+def wa_kv(label, value, *, row_id: str | None = None, mono: bool = False) -> rx.Component:
+    return rx.el.div(
+        rx.el.span(label, class_name="k"),
+        rx.el.span(value, class_name="v wa-mono" if mono else "v", id=row_id),
+        class_name="inv-kv",
+    )
+
+
+def wa_history_row(r) -> rx.Component:
+    return rx.el.li(
+        rx.el.div(
+            rx.el.b(r["title"]),
+            rx.el.span(r["status_text"], class_name=r["status_cls"]),
+            rx.el.span(r["to"], class_name="muted"),
+            rx.el.span(r["created"], class_name="muted"),
+            class_name="au-top",
+        ),
+        rx.cond(r["has_times"], rx.el.div(r["times"], class_name="muted")),
+        rx.cond(r["has_error"], rx.el.div(r["error"], class_name="inline-bad")),
+        rx.el.div(
+            rx.cond(r["by"] != "", rx.el.span(r["by"], class_name="muted")),
+            rx.cond(r["source_text"] != "", rx.el.span(r["source_text"], class_name="muted")),
+            rx.cond(r["has_msg_id"], rx.el.span(r["msg_id"], class_name="muted wa-mono")),
+            class_name="au-top",
+        ),
+        rx.cond(
+            r["can_retry"] & S.wa_can_send,
+            rx.el.button(rx.icon("refresh-cw", size=14), TR["wa_btn_retry"], type="button", on_click=S.wa_retry(r["id"]), disabled=S.wa_busy,
+                         class_name="btn btn-line btn-sm wa-row-retry"),
+        ),
+        class_name="au",
+    )
+
+
+def wa_pay_row(p) -> rx.Component:
+    return rx.el.div(
+        rx.el.div(
+            rx.el.b(p["no"]),
+            rx.el.span(p["amount"], class_name="muted"),
+            rx.el.span(p["when"], class_name="muted"),
+            rx.cond(p["has_status"], rx.el.span(p["status_text"], class_name=p["status_cls"])),
+            class_name="au-top",
+        ),
+        rx.cond(
+            S.wa_can_send,
+            rx.el.button(
+                rx.icon("receipt", size=14), rx.cond(p["sent"], TR["wa_btn_receipt_again"], TR["wa_btn_receipt"]), type="button",
+                on_click=S.wa_open_receipt(p["id"]), disabled=S.wa_busy, class_name="btn btn-line btn-sm wa-rcpt",
+            ),
+        ),
+        class_name="rc wa-pay",
+    )
+
+
+def wa_panel() -> rx.Component:
+    return rx.el.section(
+        rx.el.h2(rx.icon("message-circle", size=20), TR["wa_title"], class_name="band-title"),
+        rx.cond(S.wa_note != "", banner(S.wa_note, "bad")),
+        rx.cond(
+            S.wa_configured,
+            rx.fragment(
+                rx.el.div(
+                    wa_kv(TR["wa_number"], rx.cond(S.wa_cur_to != "", S.wa_cur_to, "—"), row_id="wa-number"),
+                    rx.el.div(
+                        rx.el.span(TR["wa_status"], class_name="k"),
+                        rx.cond(
+                            S.wa_cur_status != "",
+                            rx.el.span(S.wa_cur_text, class_name=S.wa_cur_cls, id="wa-status"),
+                            rx.el.span(TR["wa_st_pending"], class_name="chip-st", id="wa-status"),
+                        ),
+                        class_name="inv-kv",
+                    ),
+                    rx.cond(S.wa_cur_when != "", wa_kv(TR["wa_when"], S.wa_cur_when, row_id="wa-when")),
+                    rx.cond(S.wa_cur_times != "", rx.el.div(S.wa_cur_times, class_name="muted", id="wa-times")),
+                    rx.cond(S.wa_cur_msg_id != "", wa_kv(TR["wa_msg_id"], S.wa_cur_msg_id, row_id="wa-msgid", mono=True)),
+                    rx.cond(S.wa_cur_by != "", wa_kv(TR["wa_sent_by"], S.wa_cur_by, row_id="wa-by")),
+                    rx.cond(S.wa_cur_error != "", rx.el.div(S.wa_cur_error, class_name="inline-bad", role="alert", id="wa-error")),
+                    rx.cond(S.wa_cur_status == "", rx.el.p(TR["wa_not_sent"], class_name="muted", id="wa-not-sent")),
+                    class_name="wa-now",
+                ),
+                rx.el.div(
+                    rx.cond(
+                        S.wa_can_send,
+                        rx.fragment(
+                            rx.el.button(rx.icon("send", size=16), S.wa_send_label, type="button", on_click=S.wa_open_send, disabled=S.wa_busy,
+                                         class_name="btn btn-green btn-sm", id="wa-send"),
+                            rx.el.button(rx.icon("pencil", size=16), TR["wa_btn_change"], type="button", on_click=S.wa_open_change, disabled=S.wa_busy,
+                                         class_name="btn btn-line btn-sm", id="wa-change"),
+                            rx.cond(
+                                S.wa_cur_retry_id != "",
+                                rx.el.button(rx.icon("refresh-cw", size=16), TR["wa_btn_retry"], type="button", on_click=S.wa_retry(S.wa_cur_retry_id),
+                                             disabled=S.wa_busy, class_name="btn btn-gold btn-sm", id="wa-retry"),
+                            ),
+                        ),
+                    ),
+                    rx.el.button(rx.icon("rotate-cw", size=16), TR["wa_btn_refresh"], type="button", on_click=S.wa_refresh,
+                                 class_name="btn btn-line btn-sm", id="wa-refresh"),
+                    class_name="wa-actions",
+                ),
+                rx.cond(
+                    S.wa_busy,
+                    rx.el.div(TR["wa_sending_now"], class_name="muted", role="status", id="wa-busy"),
+                ),
+                rx.cond(
+                    S.wa_pays.length() > 0,
+                    rx.el.div(rx.el.h3(TR["wa_receipts"], class_name="band-sub"), rx.foreach(S.wa_pays, wa_pay_row), id="wa-receipts"),
+                ),
+                rx.cond(
+                    S.wa_rows.length() > 0,
+                    rx.el.div(rx.el.h3(TR["wa_history"], class_name="band-sub"), rx.el.ul(rx.foreach(S.wa_rows, wa_history_row), class_name="au-list"), id="wa-history"),
+                ),
+            ),
+            rx.el.div(
+                rx.el.p(TR["wa_not_setup"], class_name="muted", id="wa-not-setup"),
+                rx.cond(
+                    S.is_owner,
+                    rx.el.a(rx.icon("settings", size=16), TR["wa_open_settings"], href="/admin/settings#whatsapp-settings", class_name="btn btn-line btn-sm", id="wa-go-settings"),
+                ),
+            ),
+        ),
+        class_name="panel no-print",
+        id="wa-panel",
+    )
+
+
+def wa_dialog() -> rx.Component:
+    return rx.dialog.root(
+        rx.dialog.content(
+            rx.dialog.title(S.wa_dlg_title, class_name="dlg-title"),
+            rx.dialog.description(S.iv["no"], class_name="sub"),
+            rx.el.p(S.wa_dlg_hint, class_name="muted", id="wa-hint"),
+            rx.el.div(
+                rx.el.label(TR["wa_number"], html_for="wa-in-number"),
+                rx.el.input(
+                    id="wa-in-number", value=S.wa_in_number, on_change=S.wa_set_number, input_mode="tel", autocomplete="off",
+                    placeholder="+91 98765 43210", max_length=20,
+                ),
+                class_name="field",
+            ),
+            rx.cond(
+                S.wa_in_number.length() > 0,
+                rx.cond(
+                    S.wa_in_valid,
+                    rx.el.div(rx.icon("circle-check", size=14), TR["wa_number_ok"], class_name="muted wa-ok", id="wa-valid"),
+                    rx.el.div(TR["wa_err_invalid_whatsapp_number"], class_name="inline-bad", id="wa-invalid"),
+                ),
+            ),
+            rx.cond(
+                S.wa_need_consent,
+                rx.el.label(
+                    rx.el.input(type="checkbox", id="wa-in-consent", checked=S.wa_in_consent, on_change=S.wa_set_consent, class_name="chk"),
+                    TR["wa_consent_label"],
+                    class_name="chk-row",
+                ),
+            ),
+            rx.cond(
+                S.wa_show_save,
+                rx.el.label(
+                    rx.el.input(type="checkbox", id="wa-in-save", checked=S.wa_in_save, on_change=S.wa_set_save, class_name="chk"),
+                    TR["wa_remember_label"],
+                    class_name="chk-row",
+                ),
+            ),
+            banner(S.wa_in_error, "bad"),
+            rx.el.div(
+                rx.dialog.close(rx.el.button(TR["cancel"], type="button", class_name="btn btn-line")),
+                rx.el.button(rx.icon("send", size=16), rx.cond(S.wa_busy, TR["wa_sending_now"], S.wa_dlg_button), type="button",
+                             on_click=S.wa_do_send, disabled=S.wa_busy, class_name="btn btn-green", id="wa-go"),
+                class_name="row-btns",
+            ),
+            class_name="dlg dlg-scroll",
+        ),
+        open=S.wa_open,
+        on_open_change=S.wa_set_open,
+    )
+
+
 # --------------------------------------------------------------------------- dialogs
 def reason_field(fid: str, value, handler) -> rx.Component:
     return rx.el.div(
@@ -363,6 +541,7 @@ def body() -> rx.Component:
             rx.fragment(
                 rx.cond(S.iv["replaced_by"] != "", rx.el.div(TR["inv_replaced_by"], ": ", S.iv["replaced_by"], class_name="banner banner-warn no-print")),
                 action_bar(),
+                wa_panel(),
                 sheet(),
                 audit_panel(),
             ),
@@ -372,6 +551,8 @@ def body() -> rx.Component:
         void_dialog(),
         edit_dialog(),
         cancel_dialog(),
+        wa_dialog(),
+        rx.moment(interval=20000, on_change=S.wa_tick, style={"display": "none"}),
     )
 
 

@@ -25,6 +25,14 @@ def cust_row(c) -> rx.Component:
                 class_name="lr-meta",
             ),
             rx.cond(
+                c["has_wa"],
+                rx.el.div(
+                    rx.icon("message-circle", size=14), c["wa_number"],
+                    rx.cond(c["wa_agreed"], rx.el.span(TR["wa_cust_agreed"], class_name="chip-st on"), rx.el.span(TR["wa_cust_not_agreed"], class_name="chip-st part")),
+                    class_name="lr-meta wa-cust", 
+                ),
+            ),
+            rx.cond(
                 c["owes"],
                 rx.el.div(TR["cust_owes"], ": ", rx.el.b(c["balance_text"], class_name="owe"), class_name="lr-line"),
                 rx.el.div(TR["cust_clear"], class_name="muted"),
@@ -36,6 +44,10 @@ def cust_row(c) -> rx.Component:
                 rx.cond(
                     c["has_phone"],
                     rx.el.a(rx.icon("phone", size=16), TR["inbox_call"], href=c["tel_href"], class_name="btn btn-line btn-sm"),
+                ),
+                rx.el.button(
+                    rx.icon("message-circle", size=16), TR["wa_cust_edit"], type="button", on_click=S.open_wa_edit(c["id"]),
+                    class_name="btn btn-line btn-sm cust-wa-edit",
                 ),
                 rx.cond(
                     c["owes"] & S.can_take_payment,
@@ -66,7 +78,17 @@ def add_form() -> rx.Component:
             f("cust_name", "nc-name", "name", S.nc_name),
             f("cust_phone", "nc-phone", "phone", S.nc_phone, "tel"),
             f("cust_village", "nc-village", "village", S.nc_village),
+            f("wa_number", "nc-wa", "wa", S.nc_wa, "tel"),
             class_name="form-grid",
+        ),
+        rx.cond(S.nc_wa_invalid, rx.el.div(TR["wa_err_invalid_whatsapp_number"], class_name="inline-bad", role="alert", id="nc-wa-invalid")),
+        rx.cond(
+            S.nc_wa_clean != "",
+            rx.el.label(
+                rx.el.input(type="checkbox", id="nc-wa-consent", checked=S.nc_wa_consent, on_change=S.set_nc_consent, class_name="chk"),
+                TR["wa_use_label"],
+                class_name="chk-row",
+            ),
         ),
         banner(S.nc_error, "bad"),
         rx.el.button(
@@ -94,6 +116,37 @@ def pay_dialog() -> rx.Component:
         ),
         open=S.pay_open,
         on_open_change=S.set_pay_open,
+    )
+
+
+def wa_dialog() -> rx.Component:
+    return rx.dialog.root(
+        rx.dialog.content(
+            rx.dialog.title(TR["wa_cust_title"], class_name="dlg-title"),
+            rx.dialog.description(S.we_name, class_name="sub"),
+            rx.el.p(TR["wa_cust_hint"], class_name="muted"),
+            rx.el.div(
+                rx.el.label(TR["wa_number"], html_for="we-number"),
+                rx.el.input(id="we-number", value=S.we_number, on_change=S.set_we_number, input_mode="tel", autocomplete="off",
+                            placeholder="+91 98765 43210", max_length=20),
+                class_name="field",
+            ),
+            rx.cond(S.we_invalid, rx.el.div(TR["wa_err_invalid_whatsapp_number"], class_name="inline-bad", role="alert", id="we-invalid")),
+            rx.el.label(
+                rx.el.input(type="checkbox", id="we-consent", checked=S.we_consent, on_change=S.set_we_consent, class_name="chk"),
+                TR["wa_use_label"],
+                class_name="chk-row",
+            ),
+            banner(S.we_error, "bad"),
+            rx.el.div(
+                rx.dialog.close(rx.el.button(TR["cancel"], type="button", class_name="btn btn-line")),
+                rx.el.button(TR["save"], type="button", on_click=S.save_wa, disabled=S.we_busy, class_name="btn btn-green", id="we-save"),
+                class_name="row-btns",
+            ),
+            class_name="dlg",
+        ),
+        open=S.we_open,
+        on_open_change=S.set_we_open,
     )
 
 
@@ -128,6 +181,7 @@ def body() -> rx.Component:
             ),
         ),
         pay_dialog(),
+        wa_dialog(),
     )
 
 

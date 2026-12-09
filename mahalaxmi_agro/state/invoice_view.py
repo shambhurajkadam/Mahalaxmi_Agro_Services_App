@@ -23,6 +23,7 @@ from ..invoice_pdf import build_invoice_pdf, invoice_filename, summarize_payment
 from .auth import AuthState
 from .common import db_error_text, is_uuid
 from .invoices import status_chip
+from .invoice_whatsapp import InvoiceWhatsAppMixin
 from .payform import PaymentFormMixin
 
 UUID_IN_PATH = re.compile(r"[0-9a-fA-F-]{36}")
@@ -56,7 +57,7 @@ class Rec(TypedDict):
     can_act: bool
 
 
-class InvoiceViewState(AuthState, PaymentFormMixin):
+class InvoiceViewState(AuthState, PaymentFormMixin, InvoiceWhatsAppMixin):
     loaded: bool = False
     loading: bool = True
     load_error: str = ""
@@ -295,6 +296,7 @@ class InvoiceViewState(AuthState, PaymentFormMixin):
         self._data = data
         self._apply(data)
         self.load_error = ""
+        await self._wa_load()
         return "ok"
 
     @rx.event
@@ -302,6 +304,8 @@ class InvoiceViewState(AuthState, PaymentFormMixin):
         self.loading = True
         self.loaded = False
         self.flash = ""
+        self.wa_loaded = False
+        self.wa_open = False
         yield
         result = await self._fetch()
         self.loading = False
@@ -444,15 +448,18 @@ class InvoiceViewState(AuthState, PaymentFormMixin):
         self.pay_busy = True
         self.pf_error = ""
         yield
+        new_record = ""
         try:
             if self.pay_kind == "correct":
                 await supa.rpc("correct_payment_record",
                                {"p_record_id": self.pay_record, "p_payment": payment, "p_reason": self.pay_reason.strip()}, token)
                 done = "inv_payment_corrected"
             else:
-                await supa.rpc("record_invoice_payment",
-                               {"p_invoice_id": self.iid, "p_payment": payment, "p_request_id": self._pay_key}, token)
+                paid = await supa.rpc("record_invoice_payment",
+                                      {"p_invoice_id": self.iid, "p_payment": payment, "p_request_id": self._pay_key}, token)
                 done = "inv_payment_saved"
+                if isinstance(paid, dict) and not paid.get("duplicate"):
+                    new_record = str(paid.get("record_id") or "")
         except supa.SupabaseError as exc:
             self.pf_error = db_error_text(lang, exc)
             self.pay_busy = False
@@ -461,6 +468,10 @@ class InvoiceViewState(AuthState, PaymentFormMixin):
         self.pay_open = False
         await self._fetch()
         self._say(done)
+        if new_record and self.wa_auto_receipt:
+            # the owner switched on automatic receipts: show the saved payment first, then send the updated invoice on WhatsApp
+            yield
+            await self._wa_auto_receipt_send(new_record)
 
     # ---------------------------------------------------------------- void
     @rx.event

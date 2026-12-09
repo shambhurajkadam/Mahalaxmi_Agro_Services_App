@@ -1,5 +1,5 @@
 {
- "_note": "Argument names of the live database functions (public schema), read from pg_proc on 2026-12-09 (41 functions, after save_product_with_bill). The test mock refuses a call whose argument names do not match, as PostgREST does (404 PGRST202). Refresh with: select proname, pg_get_function_arguments(oid) from pg_proc join pg_namespace n on n.oid = pronamespace where nspname = 'public'.",
+ "_note": "Argument names of the live database functions (public schema), read from pg_proc on 2026-12-09 (46 functions, after the WhatsApp functions of 2026-12-09). The test mock refuses a call whose argument names do not match, as PostgREST does (404 PGRST202). Refresh with: select proname, pg_get_function_arguments(oid) from pg_proc join pg_namespace n on n.oid = pronamespace where nspname = 'public'.",
  "functions": {
   "cancel_invoice": [
    {
@@ -182,6 +182,8 @@
     "required": true
    }
   ],
+  "get_whatsapp_settings": [],
+  "get_whatsapp_status": [],
   "list_customers": [
    {
     "name": "p_search",
@@ -431,6 +433,26 @@
     "required": false
    }
   ],
+  "save_whatsapp_settings": [
+   {
+    "name": "p_data",
+    "required": true
+   }
+  ],
+  "set_customer_whatsapp": [
+   {
+    "name": "p_customer_id",
+    "required": true
+   },
+   {
+    "name": "p_number",
+    "required": true
+   },
+   {
+    "name": "p_consent",
+    "required": true
+   }
+  ],
   "set_product_published": [
    {
     "name": "p_product_id",
@@ -536,6 +558,12 @@
    },
    {
     "name": "p_reason",
+    "required": true
+   }
+  ],
+  "whatsapp_history": [
+   {
+    "name": "p_invoice_id",
     "required": true
    }
   ]

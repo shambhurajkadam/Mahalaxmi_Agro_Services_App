@@ -324,4 +324,117 @@ for d, _, fs in os.walk("mahalaxmi_agro"):
 check("every supa.rpc call names a real database function and (where written out) its real argument names", _calls >= 30 and not _bad, (_calls, _bad))
 check("the product form sends its product as the single argument p", '{"p": payload}' in open("mahalaxmi_agro/state/product_form.py").read())
 
+
+# --- WhatsApp invoices: numbers, request ids, message texts, error texts, the call to the Edge Function
+import base64, json as _json, re as _re, uuid as _uuid
+from mahalaxmi_agro import whatsapp as wa
+
+for raw, want in (("9876543210", "+919876543210"), ("+91 98765 43210", "+919876543210"), ("098765 43210", "+919876543210"),
+                  ("91-98765-43210", "+919876543210"), ("०९८७६५४३२१०", "+919876543210"), ("+1 (415) 555-2671", "+14155552671"),
+                  ("0044 20 7946 0958", "+442079460958"), (" 7774067302 ", "+917774067302")):
+    check(f"whatsapp number {raw!r} is read as {want}", wa.normalize_number(raw) == want, wa.normalize_number(raw))
+for raw in ("", None, "abc", "12345", "5876543210", "+91 12345 67890", "98765 4321", "98765432101", "14155552671", "+0123456789", "+1" + "2" * 15):
+    check(f"whatsapp number {raw!r} is refused", wa.normalize_number(raw) == "", wa.normalize_number(raw))
+check("a number is shown with spaces", wa.display_number("+917774067302") == "+91 77740 67302" and wa.display_number("+14155552671") == "+14155552671"
+      and wa.display_number("") == "")
+
+# the same invoice (or payment) always gets the same automatic request id; different ones never collide
+a1 = wa.auto_request_id("invoice", "inv-1")
+check("automatic request id is stable", a1 == wa.auto_request_id("invoice", "inv-1") and str(_uuid.UUID(a1)) == a1)
+check("automatic request ids differ per invoice, kind and payment",
+      len({a1, wa.auto_request_id("invoice", "inv-2"), wa.auto_request_id("receipt", "inv-1", "rec-1"), wa.auto_request_id("receipt", "inv-1", "rec-2")}) == 4)
+check("manual request ids are new every time", wa.new_request_id() != wa.new_request_id())
+
+# the template texts in the app are the same as the ones the Edge Function sends
+_ts = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "supabase", "functions", "_shared", "whatsapp.ts"), encoding="utf-8").read()
+def _ts_lines(name):
+    m = _re.search(r"export const " + name + r" = \[(.*?)\]\.join\('\\n'\)", _ts, _re.S)
+    assert m, name
+    return "\n".join(x.replace("\\'", "'") for x in _re.findall(r"'((?:[^'\\]|\\.)*)'", m.group(1)))
+check("invoice template text is the same in the app and in the Edge Function", wa.INVOICE_TEMPLATE_BODY == _ts_lines("INVOICE_TEMPLATE_BODY"))
+check("receipt template text is the same in the app and in the Edge Function", wa.RECEIPT_TEMPLATE_BODY == _ts_lines("RECEIPT_TEMPLATE_BODY"))
+check("template footer is the same in the app and in the Edge Function", f"TEMPLATE_FOOTER = '{wa.TEMPLATE_FOOTER}'" in _ts)
+_filled = wa.INVOICE_TEMPLATE_BODY
+for i, v in enumerate(("INV-2026-00007", "09 Dec 2026", "1,250.00", "500.00", "750.00"), 1):
+    _filled = _filled.replace("{{%d}}" % i, v)
+check("the invoice message reads exactly as the shop wrote it", _filled == "Dear Customer,\n\nThank you for purchasing from Mahalaxmi Agro Services!\n\n"
+      "Your invoice is attached to this message.\n\nInvoice Number: INV-2026-00007\nInvoice Date: 09 Dec 2026\nTotal Amount: ₹1,250.00\nPaid Amount: ₹500.00\n"
+      "Balance Amount: ₹750.00\n\nThank you for trusting Mahalaxmi Agro Services.", _filled)
+check("template placeholders are numbered in order without gaps",
+      all(_re.findall(r"\{\{(\d+)\}\}", t) == [str(i) for i in range(1, n + 1)] for t, n in ((wa.INVOICE_TEMPLATE_BODY, 5), (wa.RECEIPT_TEMPLATE_BODY, 6))))
+
+# every error the function or the database can answer has its own plain sentence in all three languages
+_slugs = ("token_missing token_invalid permission phone_number_id_invalid invalid_parameter recipient_not_allowed recipient_not_on_whatsapp invalid_recipient "
+          "account_restricted payment_issue media_error template_problem phone_not_registered rate_limited meta_unavailable network meta_error consent_required "
+          "already_sent send_in_progress invoice_cancelled whatsapp_not_configured permission_denied not_authenticated invalid_pdf pdf_too_large server_error "
+          "server_misconfigured database_unreachable invalid_whatsapp_number payment_not_found "
+          "pdf_failed").split()
+for _lang in ("mr", "hi", "en"):
+    _missing = [x for x in _slugs if wa.error_text(_lang, x) == i18n.text(_lang, "wa_err_generic")]
+    check(f"every WhatsApp error has its own sentence in {_lang}", not _missing, _missing)
+check("a request the app itself got wrong (bad kind, source, action) shows the general sentence",
+      all(wa.error_text("en", x) == i18n.text("en", "wa_err_generic") for x in ("invalid_kind", "invalid_request", "invalid_source", "unknown_action")))
+check("an unknown error gets the general sentence, never the raw code", wa.error_text("en", "weird_thing_123") == i18n.text("en", "wa_err_generic")
+      and "weird" not in wa.error_text("en", "weird_thing_123"))
+for st in wa.STATUSES:
+    check(f"status {st} has a word in every language", all(wa.status_text(l, st) for l in ("mr", "hi", "en")))
+check("status colours: sent/delivered/read green, sending amber, failed red",
+      wa.status_class("read") == wa.status_class("delivered") == wa.status_class("sent") == "chip-st on" and wa.status_class("sending") == "chip-st part"
+      and wa.status_class("failed") == "chip-st bad")
+
+# the app never holds a WhatsApp secret and never talks to Meta itself
+_app_src = "\n".join(open(os.path.join(d, f), encoding="utf-8").read() for d, _, fs in os.walk("mahalaxmi_agro") for f in fs if f.endswith(".py"))
+check("the app never calls Meta directly", "graph.facebook.com" not in _app_src and "graph.facebook" not in _app_src)
+check("no WhatsApp token variable is read by the app", not _re.search(r"_env\(\s*['\"]WHATSAPP_(ACCESS_TOKEN|APP_SECRET|VERIFY_TOKEN)", _app_src))
+
+# the call to the Edge Function: JSON back even for a refusal, a network failure raises, a garbled answer is a server error
+_fn_seen = {}
+def _fn_ok(request):
+    _fn_seen["url"], _fn_seen["body"], _fn_seen["auth"] = str(request.url), _json.loads(request.content), request.headers.get("authorization")
+    return httpx.Response(200, json={"ok": True, "status": "sent", "message_id": "m1"})
+_r = run(_fn_ok, lambda: supa.call_function("whatsapp-send", {"action": "send"}, "user-jwt"))
+check("the function is called as the signed-in person", _fn_seen["url"].endswith("/functions/v1/whatsapp-send") and _fn_seen["auth"] == "Bearer user-jwt" and _r["ok"] is True)
+_r = run(lambda r: httpx.Response(409, json={"ok": False, "error": "already_sent"}), lambda: supa.call_function("whatsapp-send", {}, "t"))
+check("a refusal comes back as data, not an exception", _r == {"ok": False, "error": "already_sent"})
+_r = run(lambda r: httpx.Response(502, text="<html>bad gateway</html>"), lambda: supa.call_function("whatsapp-send", {}, "t"))
+check("a garbled answer is a server error", _r["ok"] is False and _r["error"] == "server_error")
+_r = run(lambda r: httpx.Response(401, json={"msg": "Invalid JWT"}), lambda: supa.call_function("whatsapp-send", {}, "t"))
+check("an expired sign-in is told apart", _r["error"] == "not_authenticated")
+_e = expect_error(boom, lambda: supa.call_function("whatsapp-send", {}, "t"))
+check("no answer at all raises a network error", _e.code == "network")
+
+# send_invoice_pdf: real PDF, base64, the right fields; PDF problems and lost connections are reported, never raised
+_inv_data = {"invoice": {"id": "11111111-1111-4111-8111-111111111111", "invoice_no": "INV-2026-00007", "invoice_date": "2026-12-09", "customer_name": "Test Farmer",
+                         "customer_phone": "9876543210", "subtotal": 1250, "grand_total": 1250, "paid_amount": 500, "balance_amount": 750, "status": "issued",
+                         "payment_status": "partial", "payment_method": "cash", "discount_total": 0, "gst_total": 0, "taxable_total": 1250},
+             "items": [{"id": "i1", "product_name": "TEST Urea", "variant_label": "50 kg", "quantity": 1, "unit_price": 1250, "line_total": 1250, "gst_rate": 0}],
+             "payments": [], "settings": {}, "audit": []}
+def _fn_send(request):
+    _fn_seen["send"] = _json.loads(request.content)
+    return httpx.Response(200, json={"ok": True, "status": "sent", "message_id": "m9"})
+_res = run(_fn_send, lambda: wa.send_invoice_pdf("jwt", _inv_data, to="+919876543210", kind="invoice", request_id=wa.auto_request_id("invoice", "x"), source="auto"))
+_b = _fn_seen["send"]
+check("a send passes a real PDF with the invoice's file name", _res["ok"] and base64.b64decode(_b["pdf_base64"]).startswith(b"%PDF-") and _b["filename"].endswith(".pdf")
+      and _b["action"] == "send" and _b["to"] == "+919876543210" and _b["kind"] == "invoice" and _b["source"] == "auto" and _b["force"] is False
+      and _b["consent_confirmed"] is False and "payment_record_id" not in _b, {k: v for k, v in _b.items() if k != "pdf_base64"})
+_res = run(_fn_send, lambda: wa.send_invoice_pdf("jwt", _inv_data, to="+919876543210", kind="receipt", request_id=wa.new_request_id(), source="manual",
+                                                  consent_confirmed=True, force=True, payment_record_id="rec-1"))
+check("consent, force and payment record travel with the request", _fn_seen["send"]["consent_confirmed"] is True and _fn_seen["send"]["force"] is True
+      and _fn_seen["send"]["payment_record_id"] == "rec-1" and _fn_seen["send"]["kind"] == "receipt")
+_res = run(boom, lambda: wa.send_invoice_pdf("jwt", _inv_data, to="+919876543210", kind="invoice", request_id=wa.new_request_id(), source="manual"))
+check("a lost connection is reported as 'unknown', not as failed", _res["unknown"] is True and _res["ok"] is False and _res["error"] == "network")
+_real_build = wa.build_invoice_pdf
+def _bad_pdf(_data): raise ValueError("cannot draw")
+wa.build_invoice_pdf = _bad_pdf
+try:
+    _fn_seen.pop("send", None)
+    _res = run(_fn_send, lambda: wa.send_invoice_pdf("jwt", _inv_data, to="+919876543210", kind="invoice", request_id=wa.new_request_id(), source="manual"))
+finally:
+    wa.build_invoice_pdf = _real_build
+check("a bill that cannot be made into a PDF is reported, never raised, and nothing is sent", _res["ok"] is False and _res["error"] == "pdf_failed" and "send" not in _fn_seen)
+_res = run(lambda r: httpx.Response(409, json={"ok": False, "error": "consent_required"}),
+           lambda: wa.send_invoice_pdf("jwt", _inv_data, to="+919876543210", kind="invoice", request_id=wa.new_request_id(), source="manual"))
+check("a refusal keeps its reason", _res["ok"] is False and _res["error"] == "consent_required" and _res["unknown"] is False)
+check("the result sentence says where it went", "77740 67302" in wa.result_text("en", wa.SendResult(ok=True, status="sent", error="", detail="", message_id="m", duplicate=False, unknown=False), "+917774067302"))
+
 print(f"{n_ok} checks passed")

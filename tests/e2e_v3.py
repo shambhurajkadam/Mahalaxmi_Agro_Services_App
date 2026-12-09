@@ -8,7 +8,7 @@ import json, os, sys, time, urllib.request
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get("APP_URL", "http://localhost:3000")
-MOCK = "http://127.0.0.1:54321"
+MOCK = os.environ.get("MOCK_URL", "http://127.0.0.1:54321")
 OWNER = ("jayvantrao nevse", "Test-owner@12345")
 OWNER_SPACED = ("jayvantrao nevse", "Test-owner@123 45")  # typed with a stray space, as in real life
 STAFF_STOCK = ("ravi kumar", "staff-pass-1")

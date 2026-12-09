@@ -131,6 +131,31 @@ async def delete(table: str, params: dict[str, Any], token: str | None = None) -
     return data if isinstance(data, list) else []
 
 
+# ----------------------------------------------------------- Edge Functions
+async def call_function(name: str, body: dict[str, Any], token: str | None = None, timeout: float | None = None) -> dict[str, Any]:
+    """POST to one of our Supabase Edge Functions as the signed-in person.
+
+    A function answers with JSON even when it refuses (`{"ok": false, "error": "<code>"}`), so a 4xx answer is returned to the
+    caller, not raised. Only a network failure raises (SupabaseError code 'network'): the caller then does not know whether the
+    function did its work, and must look at the log before doing it again."""
+    try:
+        resp = await _http().request(
+            "POST", f"{config.SUPABASE_URL}/functions/v1/{name}", json=body, headers=_headers(token), timeout=timeout or config.FUNCTION_TIMEOUT_SECONDS
+        )
+    except httpx.HTTPError as exc:
+        raise SupabaseError(str(exc) or exc.__class__.__name__, status=0, code="network") from exc
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "server_error", "http_status": resp.status_code}
+    if resp.status_code == 401 and data.get("error") in (None, "", "not_authenticated"):
+        data["error"] = "not_authenticated"
+    data.setdefault("ok", resp.status_code < 400)
+    return data
+
+
 # ------------------------------------------------------------------ storage
 async def storage_upload(path: str, data: bytes, content_type: str, token: str, bucket: str | None = None) -> None:
     """Upload one object (the shop-images bucket unless another is named). The bucket's policies decide who may."""

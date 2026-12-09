@@ -24,13 +24,13 @@ browser or on the phone, so every device sees the same data.
 | `/find-shop` | Anyone | **Find our shop**: Google map with the owner's saved pin, address, call, Get directions, Open in Maps, and "How far am I" (asks the phone for its position only when tapped; if refused, directions still work). Without a Google key it shows the plain Google embed. |
 | `/gallery` | Anyone | **Photo gallery**: categories, photo cards, full-screen viewer with swipe, pinch / double-tap / button zoom, arrow keys. Shows published photos only and follows changes live. |
 | `/admin/billing` | Owner, staff with Billing | New bill: search products, several lines with quantity, line discounts (needs the Discount permission), customer or walk-in, **payment: Cash / Online / Both / Pay later** (online type + transaction ID + date), notes. Issues invoice `MAS-YYYY-NNNN` and a receipt `RCP-YYYY-NNNNN`. The database prices the bill and takes the stock out. |
-| `/admin/invoices` and `/admin/invoices/<id>` | Owner, staff with Billing | Invoice history with search (number, customer, phone) and filters (status, dates). The invoice page is the A5 paper (148 x 210 mm): **Print**, **Download PDF** (named by invoice number), **Share PDF / WhatsApp**, payment details, receipts, add payment, correct details, cancel (owner), full audit trail. |
+| `/admin/invoices` and `/admin/invoices/<id>` | Owner, staff with Billing | Invoice history with search (number, customer, phone) and filters (status, dates). The invoice page is the A5 paper (148 x 210 mm): **Print**, **Download PDF** (named by invoice number), **Share PDF / WhatsApp**, **WhatsApp delivery** (send the PDF on WhatsApp, status, resend, change number, retry), payment details, receipts, add payment, correct details, cancel (owner), full audit trail. |
 | `/admin/payments` | Owner, staff with Billing | Payment dashboard (collected today / this month / selected period, outstanding credit, daily chart, cash vs online types, table view) and searchable payment history with filters; every receipt opens with its change history. |
 | `/admin/gallery` | Owner, staff with Gallery | Upload several photos at once (shrunk to fit a phone), edit title / description / category, replace the picture, publish or hide, feature, reorder, delete; owner manages categories. New photos start hidden. |
-| `/admin/customers` | Owner, staff with Customers or Billing | Customers, what each owes, take a payment (cash / online, needs the Credit permission). |
+| `/admin/customers` | Owner, staff with Customers or Billing | Customers, what each owes, take a payment (cash / online, needs the Credit permission), each customer's WhatsApp number and whether they agreed to receive invoices there. |
 | `/admin/inbox` | Owner, staff | Farmer enquiries (call / WhatsApp / mark done), customer reviews (hide / show), alerts. |
 | `/admin/staff` | Owner | Create a staff login, choose what each person may do, reset password, switch an account off. |
-| `/admin/settings` | Owner | Shop name, phone, opening hours, licences, show exact stock quantity to farmers (on/off), **Shop location** (search on Google Maps, click the map or drag the pin, or use the phone's GPS; saved in `shop_settings`. With no Google key the address search uses OpenStreetMap, and numbers or a full Google Maps link can be pasted into the search box), **Invoice settings** (GSTIN, GST on/off, tax included or added, rounding, payment details, terms, thank-you line), expiry-alert days, categories. |
+| `/admin/settings` | Owner | Shop name, phone, opening hours, licences, show exact stock quantity to farmers (on/off), **Shop location** (search on Google Maps, click the map or drag the pin, or use the phone's GPS; saved in `shop_settings`. With no Google key the address search uses OpenStreetMap, and numbers or a full Google Maps link can be pasted into the search box), **Invoice settings** (GSTIN, GST on/off, tax included or added, rounding, payment details, terms, thank-you line), expiry-alert days, categories, **WhatsApp Integration** (see "WhatsApp invoices"). |
 
 ## How it is kept safe
 
@@ -175,6 +175,172 @@ bill number and bill date. When the supplier name is filled, the stock quantity 
 brings the stock in once. Left empty, the form works as before (stock comes in as opening stock). The migration is
 `supabase/migrations/20261209_01_save_product_with_bill.sql`; check it with `supabase/tests/product_bill_rollback_test.sql`.
 
+## WhatsApp invoices (official Meta WhatsApp Business Cloud API)
+
+When a bill is saved the customer gets the invoice **PDF as a WhatsApp document**, from the shop's own WhatsApp Business number, with this message:
+
+```
+Dear Customer,
+
+Thank you for purchasing from Mahalaxmi Agro Services!
+
+Your invoice is attached to this message.
+
+Invoice Number: …
+Invoice Date: …
+Total Amount: ₹…
+Paid Amount: ₹…
+Balance Amount: ₹…
+
+Thank you for trusting Mahalaxmi Agro Services.
+
+Grow Better... Prosper Together!
+```
+
+Everything below is built and tested against a **fake Meta** (see "Tests"). It has **not** been run against the real WhatsApp servers, because that needs the
+shop's own Meta account. The first real send is the final test: follow "Set up Meta" and "Check it works", in that order.
+
+### How it works (and where hosting fits)
+
+This shop runs on **Render** (the app) and **Supabase** (database + Edge Functions). Nothing here needs Vercel.
+
+```
+phone / browser ──► Render app (Reflex)  builds the invoice PDF
+                        │  POST /functions/v1/whatsapp-send   (signed-in person's token, PDF as base64)
+                        ▼
+              Supabase Edge Function  whatsapp-send ──► database function whatsapp_begin_send   (permission, consent, duplicates)
+                        │ holds WHATSAPP_ACCESS_TOKEN             │
+                        ▼                                         ▼
+              Meta Graph API (upload PDF, send template)     tables whatsapp_messages / whatsapp_events + private PDF copy
+                        ▲
+Meta ──► Edge Function  whatsapp-webhook (signature checked) ──► status: sent → delivered → read / failed
+```
+
+* The **access token never reaches the app, the browser or the database.** It exists only as an Edge Function secret. The Render app has no WhatsApp setting at all.
+* The app only asks the function; the function asks the database first: *may this person send this invoice to this number, and was it already sent?* Only then does it talk to Meta.
+* Every try is written to `whatsapp_messages` (who, when, number, status, Meta message id, error) and every webhook call to `whatsapp_events`. The PDF that was sent is kept in the
+  **private** bucket `whatsapp-invoices` (nobody can read it through the app; there are no public links).
+
+### The rules the system follows
+
+| Rule | How |
+|---|---|
+| Only a valid number | `+` and country code; a plain 10-digit Indian mobile number (6-9…) becomes `+91…`. Checked in the app, the function and the database. |
+| Only with the customer's agreement | A number saved on the customer with **"Use this number for WhatsApp invoices"** ticked is used without asking. Any other number needs the staff member to tick *"The customer agrees to receive invoices on this WhatsApp number"* for that send (recorded as `staff_confirmed`). The function refuses with `consent_required` otherwise. |
+| No number | The billing screen shows a warning and the bill is saved without sending; the number can be typed on the bill or later on the invoice page. |
+| No duplicates | Every send carries a request id. The same request twice is answered with the first result. A new request for an invoice that is already sent is refused (`already_sent`) unless the person confirmed **Send again**. Automatic sends use a fixed id per invoice (and per payment for receipts). If the server does not answer, the app keeps the same id, so pressing Send again cannot send twice. |
+| Nothing resent silently | A later payment can send an updated **payment receipt** (only if the owner switched that on, and only as a receipt). The original invoice is never resent or replaced without a person pressing **Send again**. |
+| Retry | A failed send shows its reason in plain words and a **Retry** button. The function itself repeats only what Meta said it did not process (rate limit, 503); after a timeout it never repeats. |
+| Who | The owner, and staff with the **Billing** permission. Settings → WhatsApp Integration is owner only. Farmers and other staff are refused by the database. |
+
+Screens: **Customers** (number + agreement), **Billing** (number box, sent/failed line after saving), **Invoice page** ("WhatsApp delivery": number, status
+Pending/Sending/Sent/Delivered/Read/Failed, time, message id, error, history; buttons Send invoice on WhatsApp / Send again (asks to confirm) / Change WhatsApp number /
+Retry / Refresh status; Download PDF and Print stay), **Settings → WhatsApp Integration** (business number, Phone Number ID, Business Account ID, API version, template
+names and language, Test connection, Send test message, automatic invoice / receipt switches; the token field does not exist, it only says where the token lives).
+
+### Set up Meta (once; the owner does this, about an hour plus the wait for template approval)
+
+1. **Meta Business account** at business.facebook.com and a developer app at developers.facebook.com (type *Business*). Add the **WhatsApp** product to the app.
+2. **WhatsApp Business Account (WABA)** and the shop's phone number. The number must be able to receive an OTP (SMS or call).
+   > **Read this before adding 7774067302.** A number on the Cloud API is used by the API. Depending on how it is added, the WhatsApp / WhatsApp Business **app chat on that
+   > number stops** (customers' and farmers' messages then arrive in the API, not on the phone). Meta now allows a number to be used in the app and the API together
+   > ("coexistence") for WhatsApp Business app users in supported countries; check Meta's current rules for India before you add the number. The catalogue's
+   > "WhatsApp enquiry" buttons open `wa.me/<shop number>`, so farmers' messages would arrive on whatever is behind that number. If you are unsure, first test with a
+   > **different** number (Meta also gives a free test number) and move the shop number only when you are sure. Nothing in this app needs the number to be the same.
+3. **Phone Number ID and WABA ID**: Meta → WhatsApp → API Setup. Copy both (digits only). They are not secret.
+4. **Permanent token**: Business Settings → Users → **System users** → add a system user (Admin) → assign the WhatsApp account and the app → **Generate token** with the permissions
+   `whatsapp_business_messaging` and `whatsapp_business_management`, never expires. (The 24-hour token on the API Setup page stops working tomorrow; do not use it for the shop.)
+5. **App Secret**: App settings → Basic → App secret (used to check that webhook calls really come from Meta).
+6. **Message templates** (WhatsApp Manager → Message templates → Create). WhatsApp only allows a business to start a chat with an **approved template**, which is why the text is
+   a template with five blanks. Create both, category **Utility**, language **English** (`en`), header type **Document** (upload any sample PDF), and paste the body exactly.
+   The same texts, with a copy button, are in Settings → WhatsApp Integration → Setup guide.
+
+   Name `invoice_pdf_en`, footer `Grow Better... Prosper Together!`:
+   ```
+   Dear Customer,
+
+   Thank you for purchasing from Mahalaxmi Agro Services!
+
+   Your invoice is attached to this message.
+
+   Invoice Number: {{1}}
+   Invoice Date: {{2}}
+   Total Amount: ₹{{3}}
+   Paid Amount: ₹{{4}}
+   Balance Amount: ₹{{5}}
+
+   Thank you for trusting Mahalaxmi Agro Services.
+   ```
+   Name `payment_receipt_en` (only needed for automatic receipts), same footer:
+   ```
+   Dear Customer,
+
+   We have received your payment of ₹{{1}} against Invoice {{2}} (Receipt {{3}}).
+
+   Total Amount: ₹{{4}}
+   Paid Amount: ₹{{5}}
+   Balance Amount: ₹{{6}}
+
+   The updated invoice is attached to this message.
+
+   Thank you for trusting Mahalaxmi Agro Services.
+   ```
+   Approval usually takes minutes to a day. Until a template shows **Approved**, sending fails with "template not found or not approved".
+   Meta may re-categorise a template as Marketing; that costs more per message (see below).
+7. **Secrets** (Supabase → Edge Functions → Secrets; type the values yourself, do not paste them anywhere else):
+
+   | Secret | Value |
+   |---|---|
+   | `WHATSAPP_ACCESS_TOKEN` | the permanent system-user token from step 4 |
+   | `WHATSAPP_APP_SECRET` | the App secret from step 5 |
+   | `WHATSAPP_VERIFY_TOKEN` | any long random text you make up (used once, in step 8) |
+
+   `SUPABASE_URL` and the service key are provided to Edge Functions by Supabase itself.
+8. **Webhook**: Meta → WhatsApp → Configuration → Webhook. Callback URL `https://<project>.supabase.co/functions/v1/whatsapp-webhook` (Settings shows it with a copy button), Verify token =
+   `WHATSAPP_VERIFY_TOKEN`, then **subscribe to `messages`**. Without this the status stays on *Sent* and never becomes Delivered / Read.
+9. **Both functions must have "Verify JWT" OFF** (Supabase → Edge Functions → each function → Settings), because Meta cannot send a Supabase login. This is safe: `whatsapp-send` checks the
+   caller's own token through the database, `whatsapp-webhook` checks Meta's signature. With the CLI: `supabase functions deploy whatsapp-send --no-verify-jwt` and the same for `whatsapp-webhook`.
+
+### Deploy the code
+
+* **Database**: apply `supabase/migrations/20261209_02_whatsapp_invoices.sql` and `20261209_03_whatsapp_status_ref_and_test.sql` (already applied to the shop's project). Check them with
+  `supabase/tests/whatsapp_rollback_test.sql` and `whatsapp_status_ref_rollback_test.sql` (each runs in a transaction that rolls back and prints the result).
+* **Edge Functions**: `supabase/functions/whatsapp-send` and `whatsapp-webhook` (both import `supabase/functions/_shared/whatsapp.ts`); already deployed to the shop's project. To redeploy:
+  `supabase functions deploy whatsapp-send --no-verify-jwt --project-ref ucfxsnquidfjmbytjmrc` (and `whatsapp-webhook`).
+* **App (Render)**: nothing to configure. An optional `FUNCTION_TIMEOUT_SECONDS` (default 60) is how long the app waits for the function before showing "no answer".
+
+### Check it works (in this order)
+
+1. Settings → **WhatsApp Integration**: type the shop number, Phone Number ID, Business Account ID → **Save** → **Test connection**. It must say *Connected* (it asked Meta about the number and the two templates).
+   A wrong or missing token says so in plain words (`token_invalid` / `token_missing`).
+2. Type **your own** number → **Send test message**. Meta's sample "hello_world" arrives. (While the app is in Meta's *development* mode, Meta only delivers to numbers added to the test list.)
+3. Add yourself as a customer with your number and the agreement ticked. Make a ₹1 bill. The invoice PDF should arrive; the invoice page should go Sent → Delivered → Read.
+4. Only then switch on **Send invoices automatically**. (The switch stays locked until Test connection has succeeded, and is switched off again if the Phone Number ID or a template name changes.)
+
+### Cost
+
+WhatsApp charges per **delivered template message**, by category and country (Utility and Marketing differ; the rates and any free allowance change, see Meta's current price list for India).
+One invoice = one message; an automatic payment receipt = another. Failed messages are not charged. This system does not add any other fee. Supabase Edge Function calls are inside the free plan for a shop this size.
+
+### Tests
+
+```
+python tests/test_units.py                                  # numbers, request ids, template texts (app = function), error sentences, function call
+node --test supabase/functions/tests/whatsapp.test.mjs      # the two Edge Functions against a fake Meta: 30 checks (retries, signatures, statuses, token never logged)
+python tests/e2e_whatsapp.py                                # screens + the function rules, with tests/mock_backend.py playing the function and a fake Meta
+```
+Run the app with `FUNCTION_TIMEOUT_SECONDS=4` for the e2e test (it checks the "no answer" path, which must not send twice).
+
+### Limits and things to know
+
+* **Not run against the real Meta yet.** Expect to adjust a template name, language code or Graph version in Settings on the first real run; the screens explain each error in plain words.
+* WhatsApp only lets a business message a customer with an **approved template** unless the customer wrote first within 24 hours; this system always uses the template.
+* The Cloud API has no "send once" key. After a timeout the app can not know whether Meta delivered the message, so it never resends by itself: it shows *no answer* and the history; a person decides.
+* The PDF is built by the app (the same A5 bill as Download PDF). The function only checks that it is a PDF up to 5 MB.
+* Customers' replies to the shop number arrive at Meta's webhook and are **ignored and not stored** by this system. Where they go (the WhatsApp Business app, or nowhere) depends on the number set-up in step 2.
+* A customer who blocks the shop number, or whose number is not on WhatsApp, shows **Failed** with a plain reason.
+* Data kept: number, status times, Meta message id, error text and the sent PDF (private). No customer message content is stored.
+
 ## Tests
 
 ```
@@ -189,6 +355,7 @@ python tests/e2e_v5.py        # invoices, payments, PDF, print, share, dashboard
 python tests/e2e_guards.py    # billing guard rails, customers, who may bill
 python tests/e2e_maps.py      # Find our shop + Shop location (Google Maps replaced by tests/fake_google_maps.js)
 python tests/e2e_bill.py      # product form: purchase bill, supplier, stock, who may, same save twice
+python tests/e2e_whatsapp.py  # WhatsApp invoices (start the app with FUNCTION_TIMEOUT_SECONDS=4): settings, customers, billing, invoice page, retries, no duplicates
 python tests/e2e_update.py    # 'A new version is ready' bar and Check for updates (the server's /version.json is faked)
 # stop the app, start it again WITHOUT GOOGLE_MAPS_API_KEY, then:
 python tests/e2e_maps_nokey.py   # also: owner language buttons on a phone, GPS refused/slow/indoors, address search without a key
@@ -215,8 +382,8 @@ Maps script with your key, and the phone's own share sheet.
 * The owner's chart and sales figures start at zero until bills are made.
 * A photo uploaded in the product form and then abandoned (tab closed before saving) stays in storage.
 * Staff passwords need at least 8 characters.
-* **WhatsApp** opens a chat with the customer's number and the invoice summary; a web link cannot attach a file there.
-  Use **Share PDF** (the phone's share sheet, which can attach the PDF to WhatsApp). Phones that cannot share files
-  download the PDF instead, then attach it by hand.
+* **Open WhatsApp chat** (the old button on the invoice page) only opens a chat with the invoice summary; a web link cannot attach a file there.
+  To send the PDF itself use **Send invoice on WhatsApp** (needs the Meta set-up above) or **Share PDF** (the phone's share sheet).
+  Phones that cannot share files download the PDF instead, then attach it by hand.
 * A hidden or deleted gallery photo's link, if a farmer already received it, keeps working for up to 2 hours.
 * On Render's free plan the app sleeps after 15 minutes without a visit; the first visit afterwards takes about a minute.

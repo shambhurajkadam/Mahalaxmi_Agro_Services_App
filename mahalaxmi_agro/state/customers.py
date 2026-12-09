@@ -13,6 +13,7 @@ from typing import Any, TypedDict
 import reflex as rx
 
 from .. import fmt, i18n, supa
+from ..whatsapp import display_number, normalize_number
 from .auth import AuthState
 from .common import db_error_text
 from .payform import PaymentFormMixin
@@ -27,6 +28,9 @@ class Cust(TypedDict):
     owes: bool
     tel_href: str
     has_phone: bool
+    wa_number: str
+    wa_agreed: bool
+    has_wa: bool
 
 
 class CustomersState(AuthState, PaymentFormMixin):
@@ -41,8 +45,19 @@ class CustomersState(AuthState, PaymentFormMixin):
     nc_name: str = ""
     nc_phone: str = ""
     nc_village: str = ""
+    nc_wa: str = ""
+    nc_wa_consent: bool = False
     nc_error: str = ""
     nc_busy: bool = False
+
+    # change a customer's WhatsApp number
+    we_open: bool = False
+    we_customer: str = ""
+    we_name: str = ""
+    we_number: str = ""
+    we_consent: bool = False
+    we_error: str = ""
+    we_busy: bool = False
 
     pay_open: bool = False
     pay_customer: str = ""
@@ -56,6 +71,22 @@ class CustomersState(AuthState, PaymentFormMixin):
     @rx.var
     def can_take_payment(self) -> bool:
         return self.is_owner or bool(self.perms.get("credit"))
+
+    @rx.var
+    def nc_wa_clean(self) -> str:
+        return normalize_number(self.nc_wa)
+
+    @rx.var
+    def nc_wa_invalid(self) -> bool:
+        return self.nc_wa.strip() != "" and self.nc_wa_clean == ""
+
+    @rx.var
+    def we_clean(self) -> str:
+        return normalize_number(self.we_number)
+
+    @rx.var
+    def we_invalid(self) -> bool:
+        return self.we_number.strip() != "" and self.we_clean == ""
 
     @rx.var
     def none_text(self) -> str:
@@ -89,6 +120,9 @@ class CustomersState(AuthState, PaymentFormMixin):
                     owes=bal > 0,
                     tel_href=(f"tel:+91{digits[-10:]}" if len(digits) >= 10 else ""),
                     has_phone=len(digits) >= 10,
+                    wa_number=display_number(normalize_number(c.get("whatsapp_number")) or str(c.get("whatsapp_number") or "")),
+                    wa_agreed=bool(c.get("whatsapp_consent")),
+                    has_wa=bool(c.get("whatsapp_number")),
                 )
             )
         self.rows = rows
@@ -133,6 +167,13 @@ class CustomersState(AuthState, PaymentFormMixin):
     def set_nc(self, key: str, value: str):
         if key in ("name", "phone", "village"):
             setattr(self, f"nc_{key}", value)
+        elif key == "wa":
+            self.nc_wa = value[:20]
+            self.nc_wa_consent = False
+
+    @rx.event
+    def set_nc_consent(self, on: bool):
+        self.nc_wa_consent = bool(on)
 
     @rx.event
     async def add_customer(self):
@@ -145,6 +186,9 @@ class CustomersState(AuthState, PaymentFormMixin):
         if self.nc_phone.strip() and len(phone) < 10:
             self.nc_error = i18n.text(lang, "err_customer_phone")
             return
+        if self.nc_wa_invalid:
+            self.nc_error = i18n.text(lang, "wa_err_invalid_whatsapp_number")
+            return
         token = await self.token()
         if not token:
             yield rx.redirect("/login")
@@ -152,17 +196,87 @@ class CustomersState(AuthState, PaymentFormMixin):
         self.nc_busy = True
         self.nc_error = ""
         yield
+        wa_note = ""
         try:
-            await supa.insert(
+            rows = await supa.insert(
                 "customers", {"name": name[:120], "phone": phone or None, "village": self.nc_village.strip()[:120] or None}, token
             )
+            if self.nc_wa_clean and rows:
+                try:  # the customer exists now; a problem with the number is told, not hidden
+                    await supa.rpc(
+                        "set_customer_whatsapp",
+                        {"p_customer_id": str(rows[0]["id"]), "p_number": self.nc_wa_clean, "p_consent": self.nc_wa_consent}, token,
+                    )
+                except supa.SupabaseError as exc:
+                    wa_note = " " + db_error_text(lang, exc)
         except supa.SupabaseError as exc:
             self.nc_error = db_error_text(lang, exc)
             self.nc_busy = False
             return
         self.nc_busy = False
-        self.nc_name = self.nc_phone = self.nc_village = ""
-        self.flash = i18n.text(lang, "cust_added")
+        self.nc_name = self.nc_phone = self.nc_village = self.nc_wa = ""
+        self.nc_wa_consent = False
+        self.flash = i18n.text(lang, "cust_added") + wa_note
+        await self._load()
+
+    # ---------------------------------------------------- change the WhatsApp number
+    @rx.event
+    def open_wa_edit(self, customer_id: str):
+        row = next((c for c in self._raw if str(c["id"]) == customer_id), None)
+        if row is None:
+            return
+        self.we_customer, self.we_name = customer_id, str(row.get("name") or "")
+        number = normalize_number(row.get("whatsapp_number"))
+        self.we_number = display_number(number) if number else ""
+        self.we_consent = bool(row.get("whatsapp_consent")) and bool(number)
+        self.we_error = ""
+        self.we_busy = False
+        self.we_open = True
+
+    @rx.event
+    def set_we_open(self, is_open: bool):
+        self.we_open = is_open
+
+    @rx.event
+    def set_we_number(self, value: str):
+        self.we_number = value[:20]
+        self.we_error = ""
+
+    @rx.event
+    def set_we_consent(self, on: bool):
+        self.we_consent = bool(on)
+
+    @rx.event
+    async def save_wa(self):
+        lang = self.language
+        if self.we_busy:
+            return
+        if self.we_invalid:
+            self.we_error = i18n.text(lang, "wa_err_invalid_whatsapp_number")
+            return
+        number = self.we_clean
+        if self.we_consent and not number:
+            self.we_error = i18n.text(lang, "wa_err_number_required")
+            return
+        token = await self.token()
+        if not token:
+            yield rx.redirect("/login")
+            return
+        self.we_busy = True
+        self.we_error = ""
+        yield
+        try:
+            await supa.rpc(
+                "set_customer_whatsapp",
+                {"p_customer_id": self.we_customer, "p_number": number, "p_consent": bool(self.we_consent and number)}, token,
+            )
+        except supa.SupabaseError as exc:
+            self.we_error = db_error_text(lang, exc)
+            self.we_busy = False
+            return
+        self.we_busy = False
+        self.we_open = False
+        self.flash = i18n.text(lang, "wa_cust_saved")
         await self._load()
 
     # ---------------------------------------------------------------- payments

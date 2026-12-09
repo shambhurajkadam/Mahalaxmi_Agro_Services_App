@@ -2,7 +2,7 @@
 import json, os, time, urllib.request
 
 BASE = os.environ.get("APP_URL", "http://localhost:3000")
-MOCK = "http://127.0.0.1:54321"
+MOCK = os.environ.get("MOCK_URL", "http://127.0.0.1:54321")
 OWNER = ("jayvantrao nevse", "Test-owner@12345")
 STAFF_STOCK = ("ravi kumar", "staff-pass-1")
 STAFF_PROD = ("sita devi", "staff-pass-2")

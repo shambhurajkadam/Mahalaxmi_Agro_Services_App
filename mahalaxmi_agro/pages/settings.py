@@ -11,6 +11,7 @@ from ..state.auth import AuthState
 from ..state.base import BaseState
 from ..state.invoice_settings import InvoiceSettingsState
 from ..state.settings import SettingsState
+from .whatsapp_settings import whatsapp_settings_panel
 
 TR = BaseState.tr
 S = SettingsState
@@ -262,6 +263,7 @@ def body() -> rx.Component:
                 stock_panel(),
                 location_panel(),
                 invoice_settings_panel(),
+                whatsapp_settings_panel(),
                 licence_panel(),
                 rx.el.div(
                     rx.el.button(

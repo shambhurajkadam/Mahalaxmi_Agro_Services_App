@@ -78,6 +78,10 @@ def reset() -> None:
         gallery_categories=[{"id": f"gcat-{i}", "slug": n.lower().replace(' ', '-'), "name_en": n, "name_mr": n + ' (mr)', "name_hi": n + ' (hi)', "sort_order": (i + 1) * 10,
                              "is_active": True, "is_default": True, "created_at": now(), "updated_at": now()} for i, n in enumerate(GALLERY_CATS)],
         gallery_images=[], invoices=[], invoice_items=[], payment_records=[], invoice_audit=[],
+        whatsapp_settings=[{"id": 1, "business_phone": "", "phone_number_id": "", "waba_id": "", "api_version": "v21.0", "invoice_template": "invoice_pdf_en",
+                            "receipt_template": "payment_receipt_en", "template_language": "en", "auto_invoice": False, "auto_receipt": False,
+                            "connection_status": "not_configured", "connection_detail": "", "connection_checked_at": None}],
+        whatsapp_messages=[],
         invoice_settings=[{"id": 1, "shop_name": "MAHALAXMI AGRO SERVICES", "shop_phone": "+91 7774067302", "shop_address": "Wathar Phata, Wathar Ni., Satara",
                            "gstin": "", "gst_enabled": False, "price_includes_tax": True, "invoice_prefix": "MAS", "round_off": True, "payment_details": "",
                            "terms": "", "thank_you": "Thank you for your business!", "signature_label": "Authorized Signature", "updated_at": now()}],
@@ -392,6 +396,8 @@ async def rest(request: Request) -> Response:
             if table == "customers":
                 r.setdefault("is_active", True)
                 r.setdefault("customer_code", f"C{len(STATE['customers']) + 1:04d}")
+                r.setdefault("whatsapp_number", None)
+                r.setdefault("whatsapp_consent", False)
             if table == "gallery_images":
                 r.setdefault("title", ""); r.setdefault("description", ""); r.setdefault("display_order", 0); r.setdefault("is_published", False)
                 r.setdefault("is_featured", False); r.setdefault("created_at", now()); r["updated_at"] = now(); r["uploaded_by"] = w["uid"]
@@ -844,7 +850,8 @@ async def rpc_list_customers(w: dict, a: dict) -> Response:
         if q and q not in hay:
             continue
         out.append({"id": c["id"], "customer_code": c.get("customer_code"), "name": c["name"], "phone": c.get("phone"),
-                    "village": c.get("village"), "balance": balance_of(c["id"])})
+                    "village": c.get("village"), "balance": balance_of(c["id"]),
+                    "whatsapp_number": c.get("whatsapp_number"), "whatsapp_consent": bool(c.get("whatsapp_consent"))})
     return JSONResponse(out)
 
 
@@ -1545,6 +1552,274 @@ async def gal_signed_get(request: Request) -> Response:
     return Response(data, media_type=ctype, headers={"Access-Control-Allow-Origin": "*"})
 
 
+
+# --------------------------------------------------------------------------- WhatsApp invoices (fake Meta + the Edge Function)
+E164_RE = re.compile(r"^\+[1-9][0-9]{7,14}$")
+WA = {"mode": "ok", "sent": [], "hang_seconds": 6.0, "counter": 0}  # mode: ok | token_missing | token_invalid | template_problem | recipient_not_on_whatsapp | rate_limited | hang
+WA_RANK = {"sending": 1, "sent": 2, "delivered": 3, "read": 4}
+WA_SETTING_KEYS = ("business_phone", "phone_number_id", "waba_id", "api_version", "invoice_template", "receipt_template", "template_language",
+                   "auto_invoice", "auto_receipt")
+
+
+def wa_settings() -> dict:
+    return STATE["whatsapp_settings"][0]
+
+
+async def rpc_get_whatsapp_settings(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    return JSONResponse({k: v for k, v in wa_settings().items() if k != "id"})
+
+
+async def rpc_get_whatsapp_status(w: dict, a: dict) -> Response:
+    if not (has_perm(w, "billing") or has_perm(w, "customers")):
+        return err("permission_denied: billing", 403, "42501")
+    s = wa_settings()
+    ok = s["connection_status"] == "connected"
+    return JSONResponse({"configured": s["phone_number_id"] != "", "connected": ok, "auto_invoice": bool(s["auto_invoice"] and ok),
+                         "auto_receipt": bool(s["auto_receipt"] and ok)})
+
+
+async def rpc_save_whatsapp_settings(w: dict, a: dict) -> Response:
+    if not w["owner"]:
+        return err("permission_denied: owner only", 403, "42501")
+    d = a.get("p_data")
+    if not isinstance(d, dict):
+        return err("invalid_whatsapp_settings: data")
+    s = wa_settings()
+    n = dict(s)
+    for k in ("business_phone", "phone_number_id", "waba_id"):
+        if d.get(k) is not None:
+            n[k] = str(d[k]).strip()
+    for k in ("api_version", "invoice_template", "receipt_template", "template_language"):
+        if str(d.get(k) or "").strip():
+            n[k] = str(d[k]).strip()
+    for k in ("auto_invoice", "auto_receipt"):
+        if d.get(k) is not None:
+            n[k] = bool(d[k])
+    if n["business_phone"] and not E164_RE.match(n["business_phone"]):
+        return err("invalid_whatsapp_settings: business_phone")
+    if n["phone_number_id"] and not re.fullmatch(r"[0-9]{5,25}", n["phone_number_id"]):
+        return err("invalid_whatsapp_settings: phone_number_id")
+    if n["waba_id"] and not re.fullmatch(r"[0-9]{5,25}", n["waba_id"]):
+        return err("invalid_whatsapp_settings: waba_id")
+    if not re.fullmatch(r"v[0-9]{2}\.[0-9]", n["api_version"]):
+        return err("invalid_whatsapp_settings: api_version")
+    if not re.fullmatch(r"[a-z0-9_]{1,100}", n["invoice_template"]) or not re.fullmatch(r"[a-z0-9_]{1,100}", n["receipt_template"]):
+        return err("invalid_whatsapp_settings: template")
+    if not re.fullmatch(r"[a-z]{2,3}(_[A-Z]{2})?", n["template_language"]):
+        return err("invalid_whatsapp_settings: language")
+    changed = any(n[k] != s[k] for k in ("phone_number_id", "api_version", "invoice_template", "receipt_template", "template_language"))
+    if changed:
+        n.update(connection_status="not_configured" if n["phone_number_id"] == "" else "failed", connection_detail="", connection_checked_at=None)
+        if d.get("auto_invoice") is None:
+            n["auto_invoice"] = False
+        if d.get("auto_receipt") is None:
+            n["auto_receipt"] = False
+    if (n["auto_invoice"] or n["auto_receipt"]) and n["connection_status"] != "connected":
+        return err("whatsapp_not_connected")
+    s.update(n)
+    return await rpc_get_whatsapp_settings(w, {})
+
+
+async def rpc_set_customer_whatsapp(w: dict, a: dict) -> Response:
+    if not (has_perm(w, "customers") or has_perm(w, "billing")):
+        return err("permission_denied: customers", 403, "42501")
+    num = re.sub(r"[^0-9+]", "", str(a.get("p_number") or "")) or None
+    if num and not E164_RE.match(num):
+        return err("invalid_whatsapp_number")
+    consent = bool(a.get("p_consent"))
+    if consent and not num:
+        return err("invalid_whatsapp_number")
+    c = next((x for x in STATE["customers"] if x["id"] == a.get("p_customer_id") and x.get("is_active", True)), None)
+    if not c:
+        return err("customer_not_found")
+    c["whatsapp_number"], c["whatsapp_consent"] = num, consent
+    c["whatsapp_consent_at"] = now() if consent else None
+    return JSONResponse({"whatsapp_number": num, "whatsapp_consent": consent})
+
+
+def wa_row_view(m: dict) -> dict:
+    stale = m["status"] == "sending" and datetime.fromisoformat(m["created_at"]) < datetime.now(timezone.utc) - timedelta(minutes=3)
+    rec = next((r for r in STATE["payment_records"] if r["id"] == m.get("payment_record_id")), None)
+    return {"id": m["id"], "kind": m["kind"], "source": m["source"], "to": m["to_number"], "status": "failed" if stale else m["status"], "stale": stale,
+            "attempt": m["attempt"], "wa_message_id": m.get("wa_message_id"), "error_code": m.get("error_code"), "error_text": m.get("error_text"),
+            "created_at": m["created_at"], "sent_at": m.get("sent_at"), "delivered_at": m.get("delivered_at"), "read_at": m.get("read_at"),
+            "failed_at": m.get("failed_at"), "sent_by_name": m.get("sent_by_name"), "consent_basis": m["consent_basis"],
+            "payment_record_id": m.get("payment_record_id"), "receipt_no": rec["receipt_no"] if rec else None}
+
+
+async def rpc_whatsapp_history(w: dict, a: dict) -> Response:
+    if not has_perm(w, "billing"):
+        return err("permission_denied: billing", 403, "42501")
+    rows = [m for m in STATE["whatsapp_messages"] if m.get("invoice_id") == a.get("p_invoice_id")]
+    rows.sort(key=lambda m: m["created_at"], reverse=True)
+    return JSONResponse([wa_row_view(m) for m in rows[:50]])
+
+
+def wa_apply(m: dict, status: str, error: dict | None = None) -> None:
+    """Same rules as app_private.wa_apply: never backwards, failed never overrides delivered/read."""
+    at = now()
+    if status == "failed":
+        if m["status"] in ("delivered", "read"):
+            return
+        m.update(status="failed", failed_at=m.get("failed_at") or at)
+        if error:
+            m.update(error_code=error.get("code"), error_text=error.get("text"))
+        return
+    if WA_RANK.get(status, 0) <= WA_RANK.get(m["status"], 0):
+        return
+    m["status"] = status
+    if WA_RANK[status] >= 2:
+        m["sent_at"] = m.get("sent_at") or at
+    if WA_RANK[status] >= 3:
+        m["delivered_at"] = m.get("delivered_at") or at
+    if WA_RANK[status] >= 4:
+        m["read_at"] = m.get("read_at") or at
+
+
+def wa_fail_reply(code: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": code}, status_code=status)
+
+
+def wa_meta_error(mode: str) -> tuple[str, str] | None:
+    return {
+        "token_invalid": ("token_invalid", "[190] Invalid OAuth access token"),
+        "template_problem": ("template_problem", "[132001] Template name does not exist in the translation"),
+        "recipient_not_on_whatsapp": ("recipient_not_on_whatsapp", "[131026] Message undeliverable"),
+        "rate_limited": ("rate_limited", "[130429] Rate limit hit"),
+    }.get(mode)
+
+
+async def wa_deliver(m: dict, extra: dict, mode: str | None = None) -> JSONResponse:
+    """The part after the database said yes: talk to (fake) Meta and write the outcome."""
+    mode = mode or WA["mode"]
+    if mode == "hang":  # the caller gives up before this returns; the message still goes out afterwards, as in real life
+        async def later() -> JSONResponse:
+            await asyncio.sleep(WA["hang_seconds"])
+            return await wa_deliver(m, extra, "ok")
+        return await asyncio.shield(asyncio.ensure_future(later()))
+    if mode == "token_missing":
+        m.update(status="failed", failed_at=now(), error_code="token_missing", error_text="WHATSAPP_ACCESS_TOKEN is not set in the Edge Function secrets.")
+        return JSONResponse({"ok": False, "status": "failed", "error": "token_missing", "detail": m["error_text"], "message_id": m["id"]})
+    meta = wa_meta_error(mode)
+    if meta:
+        m.update(status="failed", failed_at=now(), error_code=meta[0], error_text=meta[1])
+        return JSONResponse({"ok": False, "status": "failed", "error": meta[0], "detail": meta[1], "message_id": m["id"]})
+    WA["counter"] += 1
+    m.update(wa_message_id=f"wamid.FAKE{WA['counter']:06d}", status="sent", sent_at=now(), error_code=None, error_text=None)
+    WA["sent"].append({"to": m["to_number"], "kind": m["kind"], "source": m["source"], "invoice_id": m.get("invoice_id"), "template": m["template_name"],
+                       "wa_message_id": m["wa_message_id"], **extra})
+    return JSONResponse({"ok": True, "status": "sent", "message_id": m["id"], "wa_message_id": m["wa_message_id"]})
+
+
+async def fn_whatsapp_send(request: Request) -> Response:
+    if request.method == "OPTIONS":
+        return Response("ok")
+    w = who(request)
+    CALLS.append("FN whatsapp-send")
+    if not w["uid"]:
+        return wa_fail_reply("not_authenticated", 401)
+    body = await request.json()
+    action = str(body.get("action") or "")
+    s = wa_settings()
+    if action == "test_connection":
+        if not w["owner"]:
+            return wa_fail_reply("permission_denied", 403)
+        if not s["phone_number_id"]:
+            return wa_fail_reply("whatsapp_not_configured", 409)
+        mode = WA["mode"]
+        if mode == "token_missing" or wa_meta_error(mode) and mode == "token_invalid":
+            code = "token_missing" if mode == "token_missing" else "token_invalid"
+            s.update(connection_status="failed", connection_detail="Meta refused the token." if code == "token_invalid" else "WHATSAPP_ACCESS_TOKEN is not set in the Edge Function secrets.",
+                     connection_checked_at=now(), auto_invoice=False, auto_receipt=False)
+            return JSONResponse({"ok": False, "connected": False, "error": code})
+        s.update(connection_status="connected", connection_checked_at=now(),
+                 connection_detail="Connected: +91 77740 67302 (Mahalaxmi Agro Services), quality GREEN. Templates: invoice_pdf_en APPROVED, payment_receipt_en APPROVED.")
+        return JSONResponse({"ok": True, "connected": True, "display_phone_number": "+91 77740 67302", "verified_name": "Mahalaxmi Agro Services"})
+    if action == "test_message":
+        if not w["owner"]:
+            return wa_fail_reply("permission_denied", 403)
+        to = str(body.get("to") or "")
+        if not E164_RE.match(to):
+            return wa_fail_reply("invalid_whatsapp_number")
+        if not s["phone_number_id"]:
+            return wa_fail_reply("whatsapp_not_configured", 409)
+        m = {"id": str(uuid.uuid4()), "request_id": body.get("request_id"), "kind": "test", "source": "manual", "invoice_id": None, "customer_id": None,
+             "payment_record_id": None, "to_number": to, "consent_basis": "owner_test", "template_name": "hello_world", "status": "sending", "attempt": 1,
+             "created_at": now(), "sent_by_name": actor(w)}
+        STATE["whatsapp_messages"].append(m)
+        return await wa_deliver(m, {})
+    if action != "send":
+        return wa_fail_reply("unknown_action")
+
+    kind = "receipt" if body.get("kind") == "receipt" else ("invoice" if body.get("kind") == "invoice" else "")
+    if not kind:
+        return wa_fail_reply("invalid_kind")
+    uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+    if not uuid_re.match(str(body.get("invoice_id") or "")) or not uuid_re.match(str(body.get("request_id") or "")):
+        return wa_fail_reply("invalid_request")
+    to = str(body.get("to") or "")
+    if not E164_RE.match(to):
+        return wa_fail_reply("invalid_whatsapp_number")
+    source = body.get("source")
+    if source not in ("auto", "manual", "resend", "retry"):
+        return wa_fail_reply("invalid_source")
+    import base64
+    try:
+        pdf = base64.b64decode(str(body.get("pdf_base64") or ""), validate=True)
+    except Exception:  # noqa: BLE001
+        pdf = b""
+    if not pdf.startswith(b"%PDF-"):
+        return wa_fail_reply("invalid_pdf")
+    if len(pdf) > 5 * 1024 * 1024:
+        return wa_fail_reply("pdf_too_large")
+    filename = re.sub(r"[^A-Za-z0-9._ -]", "", str(body.get("filename") or "")) or "invoice.pdf"
+
+    # --- what whatsapp_begin_send decides
+    if not has_perm(w, "billing"):
+        return wa_fail_reply("permission_denied", 403)
+    dup = next((m for m in STATE["whatsapp_messages"] if m.get("request_id") == body["request_id"]), None)
+    if dup:
+        if dup.get("invoice_id") != body["invoice_id"]:
+            return wa_fail_reply("request_id_conflict", 409)
+        return JSONResponse({"ok": True, "duplicate": True, "status": dup["status"], "message_id": dup["id"], "wa_message_id": dup.get("wa_message_id")})
+    if not s["phone_number_id"]:
+        return wa_fail_reply("whatsapp_not_configured", 409)
+    inv = next((x for x in STATE["invoices"] if x["id"] == body["invoice_id"]), None)
+    if not inv:
+        return wa_fail_reply("invoice_not_found", 404)
+    if inv["status"] == "cancelled":
+        return wa_fail_reply("invoice_cancelled", 409)
+    cust = next((c for c in STATE["customers"] if c["id"] == inv.get("customer_id")), None)
+    if cust and cust.get("whatsapp_consent") and cust.get("whatsapp_number") == to:
+        basis = "customer_consent"
+    elif body.get("consent_confirmed") is True:
+        basis = "staff_confirmed"
+    else:
+        return wa_fail_reply("consent_required", 409)
+    rec = None
+    if kind == "receipt":
+        recs = [r for r in STATE["payment_records"] if r["invoice_id"] == inv["id"] and r["status"] == "active"
+                and (not body.get("payment_record_id") or r["id"] == body["payment_record_id"])]
+        if not recs:
+            return wa_fail_reply("payment_not_found", 404)
+        rec = sorted(recs, key=lambda r: r["paid_at"])[-1]
+    same = [m for m in STATE["whatsapp_messages"] if m.get("invoice_id") == inv["id"] and m["kind"] == kind and m.get("payment_record_id") == (rec["id"] if rec else None)]
+    fresh = datetime.now(timezone.utc) - timedelta(minutes=2)
+    if any(m["status"] == "sending" and datetime.fromisoformat(m["created_at"]) > fresh for m in same):
+        return wa_fail_reply("send_in_progress", 409)
+    if not body.get("force") and any(m["status"] in ("sent", "delivered", "read") for m in same):
+        return wa_fail_reply("already_sent", 409)
+    m = {"id": str(uuid.uuid4()), "request_id": body["request_id"], "kind": kind, "source": source, "invoice_id": inv["id"], "customer_id": inv.get("customer_id"),
+         "payment_record_id": rec["id"] if rec else None, "to_number": to, "consent_basis": basis,
+         "template_name": s["invoice_template"] if kind == "invoice" else s["receipt_template"], "status": "sending", "attempt": len(same) + 1,
+         "created_at": now(), "sent_by_name": actor(w), "document_name": filename}
+    STATE["whatsapp_messages"].append(m)
+    return await wa_deliver(m, {"filename": filename, "pdf_bytes": len(pdf), "pdf_ok": True, "invoice_no": inv["invoice_no"],
+                                "total": inv["grand_total"], "paid": inv["paid_amount"], "balance": inv["balance_amount"],
+                                "receipt_no": rec["receipt_no"] if rec else None, "consent_basis": basis})
+
 # The live database functions' argument names (tests/rpc_signatures.json, read from pg_proc). PostgREST answers 404
 # PGRST202 when a call names an argument the function does not have, or leaves out one that has no default. The mock
 # does the same, so a wrongly shaped call fails here and not first on the shop's real database.
@@ -1586,6 +1861,9 @@ async def rpc(request: Request) -> Response:
         "void_payment_record": rpc_void_payment_record, "correct_payment_record": rpc_correct_payment_record,
         "update_invoice_details": rpc_update_invoice_details, "cancel_invoice": rpc_cancel_invoice,
         "receive_customer_payment": rpc_receive_customer_payment, "reorder_gallery": rpc_reorder_gallery,
+        "get_whatsapp_settings": rpc_get_whatsapp_settings, "get_whatsapp_status": rpc_get_whatsapp_status,
+        "save_whatsapp_settings": rpc_save_whatsapp_settings, "set_customer_whatsapp": rpc_set_customer_whatsapp,
+        "whatsapp_history": rpc_whatsapp_history,
     }
     if name in table:
         return await table[name](w, a)
@@ -1632,7 +1910,21 @@ async def control(request: Request) -> Response:
     name = request.path_params["name"]
     if name == "reset":
         reset(); STORAGE.clear(); CALLS.clear(); TOKENS.clear(); REFRESH.clear(); SIGNED.clear()
+        WA.update(mode="ok", sent=[], counter=0, hang_seconds=6.0)
         return JSONResponse({"ok": True})
+    if name == "wa_mode":  # how the fake Meta behaves: ok | token_missing | token_invalid | template_problem | recipient_not_on_whatsapp | rate_limited | hang
+        WA["mode"] = request.query_params.get("mode", "ok")
+        if request.query_params.get("hang"):
+            WA["hang_seconds"] = float(request.query_params["hang"])
+        return JSONResponse({"mode": WA["mode"]})
+    if name == "wa_sent":  # what the fake Meta was asked to deliver
+        return JSONResponse(WA["sent"])
+    if name == "wa_status":  # a delivery status from Meta's webhook: ?wa_id=<id>&status=delivered|read|failed
+        m = next((x for x in STATE["whatsapp_messages"] if x.get("wa_message_id") == request.query_params.get("wa_id")), None)
+        if not m:
+            return JSONResponse({"matched": False})
+        wa_apply(m, request.query_params.get("status", ""), {"code": "131026", "text": "Message undeliverable"})
+        return JSONResponse({"matched": True, "status": m["status"]})
     if name == "ws_drop":
         for s in list(SOCKETS):
             await s["ws"].close(code=1012)
@@ -1682,6 +1974,7 @@ app = Starlette(
         Route("/auth/v1/user", auth_user, methods=["PUT"]),
         Route("/auth/v1/logout", lambda r: Response(status_code=204), methods=["POST"]),
         Route("/rest/v1/rpc/{name}", rpc, methods=["POST"]),
+        Route("/functions/v1/whatsapp-send", fn_whatsapp_send, methods=["POST", "OPTIONS"]),
         Route("/rest/v1/{table}", rest, methods=["GET", "POST", "PATCH", "DELETE"]),
         Route("/storage/v1/object/shop-images/{path:path}", storage_upload, methods=["POST"]),
         Route("/storage/v1/object/shop-images", storage_remove, methods=["DELETE"]),

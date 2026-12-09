@@ -292,6 +292,10 @@ from .i18n_v4 import V4 as _V4  # noqa: E402
 
 _T.update(_V4)
 
+from .i18n_v5 import V5 as _V5  # noqa: E402
+
+_T.update(_V5)
+
 
 def text(lang: str, key: str, **values: object) -> str:
     """One text in one language; unknown keys come back as the key itself."""
