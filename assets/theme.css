@@ -467,6 +467,12 @@ a.p-img { text-decoration: none; }
 .inv-money { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.2; }
 .inv-amt { font-size: 1.1rem; }
 @media (max-width: 560px) { .inv-row { grid-template-columns: minmax(0, 1fr); } .inv-side { flex-direction: row; justify-content: space-between; align-items: flex-end; } }
+/* one saved bill = the tappable card + a Print button under it, drawn as one card */
+.inv-item { background: var(--mah-surface); border: 1px solid var(--mah-line); border-radius: 14px; }
+.inv-item:hover { border-color: var(--mah-green); }
+.inv-item > .inv-row, .inv-item > .bill-row { border: 0; background: transparent; }
+.inv-row-actions { display: flex; justify-content: flex-end; padding: 0 12px 10px; }
+.inv-print { text-decoration: none; }
 .pay-row { grid-template-columns: minmax(0, 1fr) auto; }
 @media (max-width: 560px) { .pay-row { grid-template-columns: minmax(0, 1fr); } }
 .pay-filters { margin-top: 14px; }

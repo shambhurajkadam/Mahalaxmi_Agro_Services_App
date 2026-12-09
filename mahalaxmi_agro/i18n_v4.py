@@ -522,3 +522,9 @@ _add({
     "err_bill_date_in_future": ("बिलाची तारीख आजच्या पुढची असू शकत नाही.", "बिल की तारीख आज के बाद की नहीं हो सकती।", "The bill date cannot be in the future."),
     "err_invalid_bill_no": ("बिल क्रमांक खूप मोठा आहे (६० अक्षरांपर्यंत).", "बिल नंबर बहुत लंबा है (60 अक्षर तक)।", "The bill number is too long (up to 60 characters)."),
 })
+
+
+# ---- Print button on each saved bill (list)
+_add({
+    "inv_print_row": ("प्रिंट", "प्रिंट", "Print"),
+})

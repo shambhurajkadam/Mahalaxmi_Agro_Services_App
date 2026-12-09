@@ -27,6 +27,15 @@ from .payform import PaymentFormMixin
 
 UUID_IN_PATH = re.compile(r"[0-9a-fA-F-]{36}")
 
+# Opened with ?print=1 (the Print button on a saved bill): once the invoice sheet is on screen, ask the browser to print it.
+# The "?print=1" is dropped from the address first, so reloading the page does not print again.
+PRINT_WHEN_READY = (
+    "(() => { try { history.replaceState(history.state, '', location.pathname); } catch (e) {}"
+    "let n = 0; const t = setInterval(() => {"
+    "const sheet = document.querySelector('#invoice-sheet');"
+    "if (sheet || ++n > 80) { clearInterval(t); if (sheet) setTimeout(() => window.print(), 400); } }, 150); })()"
+)
+
 
 class Rec(TypedDict):
     id: str
@@ -299,6 +308,8 @@ class InvoiceViewState(AuthState, PaymentFormMixin):
         redirect = self.gate_redirect(result)
         if redirect is not None:
             yield redirect
+        elif result == "ok" and str(self.router.url.query_parameters.get("print", "") or "") == "1":
+            yield rx.call_script(PRINT_WHEN_READY)  # opened with the Print button of the saved-bills list
 
     @rx.event
     def dismiss_flash(self):

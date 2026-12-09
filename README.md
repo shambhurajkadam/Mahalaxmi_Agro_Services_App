@@ -160,6 +160,12 @@ bill that is half written is never lost. **Check for updates** buttons (owner me
 of `RENDER_GIT_COMMIT` (Render sets it), or a fingerprint of the built files when that is missing. Every deploy therefore announces itself.
 See `mahalaxmi_agro/appversion.py`.
 
+## Print from the saved bills
+
+Every saved bill in **Invoices** (and in the recent bills on the Billing screen) has a **Print** button. It opens the bill with `?print=1`; the invoice
+screen (`state/invoice_view.py`, `PRINT_WHEN_READY`) waits until the sheet is on screen, drops `?print=1` from the address (so reloading does not print
+again) and asks the browser to print, the same A4 layout as the Print button on the bill itself. On a phone the browser's print window also offers Save as PDF.
+
 ## Purchase bill when adding a product
 
 On **Add product** (and **Add pack size**) the owner, or staff who may handle purchases, sees an optional **Purchase bill** section: supplier name,

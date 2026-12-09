@@ -15,6 +15,21 @@ S = InvoicesState
 
 
 def inv_row(r) -> rx.Component:
+    """One saved bill: tap the card to open it; the Print button opens it and asks the browser to print it straight away."""
+    return rx.el.div(
+        inv_open_link(r),
+        rx.el.div(
+            rx.el.a(
+                rx.icon("printer", size=16), TR["inv_print_row"], href=r["href"] + "?print=1", class_name="btn btn-line btn-sm inv-print",
+                aria_label=TR["inv_print"] + " " + r["invoice_no"], title=TR["inv_print"],
+            ),
+            class_name="inv-row-actions",
+        ),
+        class_name="inv-item",
+    )
+
+
+def inv_open_link(r) -> rx.Component:
     return rx.el.a(
         rx.el.div(
             rx.el.div(

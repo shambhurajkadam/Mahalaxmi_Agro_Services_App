@@ -121,6 +121,9 @@ with sync_playwright() as p:
     check("stock: Urea 100 -> 98, Neem 40 -> 39", qty.get(UREA) == 98 and qty.get(NEEM) == 39, qty)
     check("audit: an 'issued' entry was written", any(a["action"] == "issued" for a in mock("/__db_invoice_audit")))
     ow.screenshot(path=f"{SHOTS}/v5_bill_done.png")
+    check("print: the recent bills on the billing screen have a Print button too",
+          wait_for(lambda: ow.locator(".inv-item a.inv-print").count() >= 1, 10) and "?print=1" in (ow.locator(".inv-item a.inv-print").first.get_attribute("href") or ""),
+          ow.locator(".inv-item a.inv-print").count())
 
     # ================================================================= B. the invoice screen
     ow.locator("#done-open").click()
@@ -323,6 +326,25 @@ with sync_playwright() as p:
           [rows(), ow.inner_text("#inv-list")[:200]])
     check("T7 history: the count line says 4", "4" in ow.inner_text("#inv-count"), ow.inner_text("#inv-count"))
     ow.screenshot(path=f"{SHOTS}/v5_invoice_list.png", full_page=True)
+    # print straight from the saved bills
+    plinks = ow.locator("#inv-list a.inv-print")
+    check("print from the list: every saved bill has a Print button that opens it with ?print=1",
+          plinks.count() == 4 and all("?print=1" in (plinks.nth(i).get_attribute("href") or "") for i in range(4)), plinks.count())
+    check("print from the list: the card link and the Print button are separate links (no link inside a link)",
+          ow.locator("#inv-list a.inv-row a").count() == 0)
+    plinks.first.click()
+    ow.wait_for_selector("#invoice-sheet", timeout=25000)
+    check("print from the list: the newest bill opens and the browser is asked to print it, once",
+          wait_for(lambda: ow.evaluate("window.__printed") == 1, 15) and f"MAS-{YEAR}-0004" in ow.inner_text("#invoice-sheet"), ow.evaluate("window.__printed"))
+    check("print from the list: ?print=1 is dropped from the address", "print=1" not in ow.url, ow.url)
+    ow.reload()
+    ow.wait_for_selector("#invoice-sheet", timeout=25000)
+    ow.wait_for_timeout(2500)
+    check("print from the list: reloading that page does not print again", ow.evaluate("window.__printed") == 0, ow.evaluate("window.__printed"))
+    ow.goto(BASE + "/admin/invoices")
+    ow.wait_for_selector("#inv-list", timeout=25000)
+    english(ow)
+    check("print from the list: back on the list with all four bills", wait_for(lambda: rows() == 4), rows())
     ow.fill("#inv-search", "0003")
     ow.locator("#inv-go").click()
     check("T7 search by invoice number finds one", wait_for(lambda: rows() == 1) and f"MAS-{YEAR}-0003" in ow.inner_text("#inv-list"), ow.inner_text("#inv-list")[:200])

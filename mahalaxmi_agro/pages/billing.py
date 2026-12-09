@@ -234,16 +234,27 @@ def done_panel() -> rx.Component:
 
 
 def bill_row(b) -> rx.Component:
-    return rx.el.a(
-        rx.el.div(
-            rx.el.div(rx.el.b(b["invoice_no"]), rx.el.span(b["status_text"], class_name=b["status_cls"]), class_name="mem-top"),
-            rx.el.div(b["who"], " · ", b["when"], class_name="muted"),
-            rx.el.div(TR["bill_total"], ": ", rx.el.b(b["total"]), " · ", TR["pf_sum_paid"], ": ", b["paid"]),
-            class_name="lr-main",
+    """A recent bill: tap the card to open it; the Print button opens it and asks the browser to print it straight away."""
+    return rx.el.div(
+        rx.el.a(
+            rx.el.div(
+                rx.el.div(rx.el.b(b["invoice_no"]), rx.el.span(b["status_text"], class_name=b["status_cls"]), class_name="mem-top"),
+                rx.el.div(b["who"], " · ", b["when"], class_name="muted"),
+                rx.el.div(TR["bill_total"], ": ", rx.el.b(b["total"]), " · ", TR["pf_sum_paid"], ": ", b["paid"]),
+                class_name="lr-main",
+            ),
+            rx.icon("chevron-right", size=18),
+            href=b["href"],
+            class_name="bill-row",
         ),
-        rx.icon("chevron-right", size=18),
-        href=b["href"],
-        class_name="bill-row",
+        rx.el.div(
+            rx.el.a(
+                rx.icon("printer", size=16), TR["inv_print_row"], href=b["href"] + "?print=1", class_name="btn btn-line btn-sm inv-print",
+                aria_label=TR["inv_print"] + " " + b["invoice_no"], title=TR["inv_print"],
+            ),
+            class_name="inv-row-actions",
+        ),
+        class_name="inv-item",
     )
 
 
