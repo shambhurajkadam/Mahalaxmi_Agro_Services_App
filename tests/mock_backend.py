@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import re
 import sys
 import time
@@ -70,6 +71,7 @@ def reset() -> None:
     cats = [{"id": f"cat-{i}", "name_en": n, "name_mr": CAT_MR[i], "name_hi": n, "icon": "", "sort_order": i, "is_active": True} for i, n in enumerate(CAT_NAMES)]
     STATE.update(
         categories=cats, brands=[], products=[], product_variants=[], inventory=[], product_costs=[], product_images=[],
+        suppliers=[], purchases=[], purchase_items=[], supplier_ledger=[],
         product_reviews=[], product_review_contacts=[], customers=[], sales=[], customer_ledger=[], stock_movements=[], batches=[], enquiries=[], notifications=[],
         catalog_signal=[{"id": 1, "changed_at": now()}],
         gallery_signal=[{"id": 1, "changed_at": now()}],
@@ -200,6 +202,8 @@ def table_rows(name: str, w: dict) -> list[dict] | None:
         return [r for r in rows if r["is_published"] and r["category_id"] in live]
     if name in ("invoices", "invoice_items", "payment_records", "invoice_audit", "invoice_settings"):
         return rows if has_perm(w, "billing") else []
+    if name in ("suppliers", "purchases", "purchase_items", "supplier_ledger"):
+        return rows if has_perm(w, "purchases") else []
     if name in ("customers", "sales", "customer_ledger"):
         ok = w["team"] and (has_perm(w, "billing") or has_perm(w, "customers") or has_perm(w, "credit"))
         return rows if ok else []
@@ -496,7 +500,8 @@ def num(x, default=None):
         return default
 
 
-async def rpc_save_product(w: dict, a: dict) -> Response:
+async def rpc_save_product(w: dict, args: dict) -> Response:
+    a = args["p"]  # the database function has one argument, p (jsonb)
     if not has_perm(w, "products"):
         return err("permission_denied: products", 403, "42501")
     name = str(a.get("name", "")).strip()
@@ -592,6 +597,73 @@ async def rpc_save_product(w: dict, a: dict) -> Response:
         await emit(t, "UPDATE")
     final = round(sell * (1 - (num(a.get("discount_percent"), 0.0)) / 100), 2)
     return JSONResponse({"product_id": pid, "variant_id": v["id"], "created": created, "published": prod["is_published"], "final_price": final, "removed_paths": removed})
+
+
+async def rpc_save_product_with_bill(w: dict, args: dict) -> Response:
+    """Same checks and order as public.save_product_with_bill: everything is checked before anything is written,
+    because the database does it all in one transaction (a refusal leaves no product, supplier or stock behind)."""
+    a = args["p"]
+    if not has_perm(w, "products"):
+        return err("permission_denied: products", 403, "42501")
+    if not has_perm(w, "purchases"):
+        return err("permission_denied: purchases", 403, "42501")
+    supplier = str(a.get("supplier_name") or "").strip()
+    if not 1 <= len(supplier) <= 120:
+        return err("supplier_required")
+    bill = str(a.get("bill_no") or "").strip() or None
+    if bill and len(bill) > 60:
+        return err("invalid_bill_no")
+    today = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date().isoformat()
+    bill_date = a.get("bill_date") or today
+    if bill_date > today:
+        return err("bill_date_in_future")
+    qty, cost = num(a.get("quantity")), num(a.get("purchase_price"))
+    if qty is None or qty <= 0:
+        return err("bill_quantity_required")
+    if cost is None or cost <= 0:
+        return err("bill_price_required")
+    mfg, exp = a.get("mfg_date") or None, a.get("expiry_date") or None
+    if mfg and exp and mfg > exp:
+        return err("mfg_after_expiry")
+    batch = str(a.get("batch_no") or "").strip() or None
+    if mfg and not batch and not exp:
+        batch = "MFG-" + mfg.replace("-", "")[2:]
+    if exp and exp < today:
+        return err("expiry_in_past")
+    rid = a.get("request_id")
+    note = f"product-form:{rid}" if rid else ""
+    if rid:
+        dup = next((p for p in STATE["purchases"] if p["note"] == note), None)
+        if dup:
+            return JSONResponse({"duplicate": True, "purchase_id": dup["id"], "removed_paths": []})
+    rest = {k: v for k, v in a.items() if k not in ("quantity", "adjust_stock", "stock_note", "batch_no", "mfg_date", "expiry_date",
+                                                    "supplier_name", "bill_no", "bill_date")}
+    saved = await rpc_save_product(w, {"p": rest})
+    if saved.status_code != 200:
+        return saved
+    res = json.loads(saved.body)
+    vid = res["variant_id"]
+    sup = next((s for s in STATE["suppliers"] if s["is_active"] and s["name"].strip().lower() == supplier.lower()), None)
+    if sup is None:
+        sup = {"id": str(uuid.uuid4()), "name": supplier, "phone": None, "gstin": None, "address": "", "is_active": True, "created_at": now()}
+        STATE["suppliers"].append(sup)
+    pu = {"id": str(uuid.uuid4()), "supplier_id": sup["id"], "kind": "purchase", "invoice_no": bill, "purchase_date": bill_date,
+          "subtotal": round(qty * cost, 2), "gst_total": 0, "total": round(qty * cost, 2), "status": "confirmed", "note": note,
+          "created_by": w["uid"], "confirmed_at": now(), "created_at": now()}
+    STATE["purchases"].append(pu)
+    STATE["purchase_items"].append({"id": str(uuid.uuid4()), "purchase_id": pu["id"], "variant_id": vid, "quantity": qty, "unit_cost": cost,
+                                    "gst_rate": 0, "line_total": round(qty * cost, 2), "batch_no": batch, "mfg_date": mfg, "expiry_date": exp})
+    if batch or exp:
+        STATE["batches"].append({"id": str(uuid.uuid4()), "variant_id": vid, "batch_no": batch or "EXP-" + exp.replace("-", "")[2:],
+                                 "mfg_date": mfg, "expiry_date": exp, "quantity_remaining": qty})
+    cur = qty_of(vid)
+    await set_qty(vid, cur + qty)
+    push_movement(vid, qty, cur + qty, "purchase", bill or "", w["uid"])
+    STATE["product_costs"] = [c for c in STATE["product_costs"] if c["variant_id"] != vid] + [{"variant_id": vid, "purchase_price": cost}]
+    STATE["supplier_ledger"].append({"id": str(uuid.uuid4()), "supplier_id": sup["id"], "entry_type": "purchase", "amount": round(qty * cost, 2),
+                                     "purchase_id": pu["id"], "note": bill or "", "created_by": w["uid"], "created_at": now()})
+    res.update(purchase_id=pu["id"], supplier_id=sup["id"], bill_total=round(qty * cost, 2))
+    return JSONResponse(res)
 
 
 async def rpc_set_published(w: dict, a: dict) -> Response:
@@ -1473,13 +1545,35 @@ async def gal_signed_get(request: Request) -> Response:
     return Response(data, media_type=ctype, headers={"Access-Control-Allow-Origin": "*"})
 
 
+# The live database functions' argument names (tests/rpc_signatures.json, read from pg_proc). PostgREST answers 404
+# PGRST202 when a call names an argument the function does not have, or leaves out one that has no default. The mock
+# does the same, so a wrongly shaped call fails here and not first on the shop's real database.
+SIGNATURES = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rpc_signatures.json"), encoding="utf-8"))["functions"]
+
+
+def signature_problem(name: str, a) -> str:
+    sig = SIGNATURES.get(name)
+    if sig is None:
+        return ""
+    allowed, required = {x["name"] for x in sig}, {x["name"] for x in sig if x["required"]}
+    if not isinstance(a, dict):
+        return f"Could not find the function public.{name} (the body must be a JSON object of named arguments)"
+    if set(a) - allowed or required - set(a):
+        return f"Could not find the function public.{name}({','.join(sorted(a))}) in the schema cache"
+    return ""
+
+
 async def rpc(request: Request) -> Response:
     name = request.path_params["name"]
     w = who(request)
     a = await request.json() if await request.body() else {}
     CALLS.append(f"RPC {name}")
+    bad = signature_problem(name, a)
+    if bad:
+        CALLS.append(f"RPC-BAD-SIGNATURE {name}")
+        return err(bad, 404, "PGRST202")
     table = {
-        "change_stock": rpc_change_stock, "save_product": rpc_save_product, "set_product_published": rpc_set_published,
+        "change_stock": rpc_change_stock, "save_product": rpc_save_product, "save_product_with_bill": rpc_save_product_with_bill, "set_product_published": rpc_set_published,
         "submit_review": rpc_submit_review, "submit_enquiry": rpc_submit_enquiry, "list_team": rpc_list_team,
         "create_staff": rpc_create_staff, "set_staff_permissions": rpc_set_staff_permissions, "set_staff_active": rpc_set_staff_active,
         "reset_staff_password": rpc_reset_staff_password, "save_settings": rpc_save_settings,

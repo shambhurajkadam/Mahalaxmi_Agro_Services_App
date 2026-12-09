@@ -1,0 +1,543 @@
+{
+ "_note": "Argument names of the live database functions (public schema), read from pg_proc on 2026-12-09 (41 functions, after save_product_with_bill). The test mock refuses a call whose argument names do not match, as PostgREST does (404 PGRST202). Refresh with: select proname, pg_get_function_arguments(oid) from pg_proc join pg_namespace n on n.oid = pronamespace where nspname = 'public'.",
+ "functions": {
+  "cancel_invoice": [
+   {
+    "name": "p_invoice_id",
+    "required": true
+   },
+   {
+    "name": "p_reason",
+    "required": true
+   }
+  ],
+  "cancel_sale": [
+   {
+    "name": "p_sale_id",
+    "required": true
+   },
+   {
+    "name": "p_reason",
+    "required": true
+   }
+  ],
+  "change_stock": [
+   {
+    "name": "p_variant_id",
+    "required": true
+   },
+   {
+    "name": "p_mode",
+    "required": true
+   },
+   {
+    "name": "p_quantity",
+    "required": true
+   },
+   {
+    "name": "p_note",
+    "required": false
+   },
+   {
+    "name": "p_request_id",
+    "required": false
+   },
+   {
+    "name": "p_batch_no",
+    "required": false
+   },
+   {
+    "name": "p_mfg_date",
+    "required": false
+   },
+   {
+    "name": "p_expiry_date",
+    "required": false
+   }
+  ],
+  "claim_owner": [],
+  "confirm_purchase": [
+   {
+    "name": "p_purchase_id",
+    "required": true
+   }
+  ],
+  "correct_payment_record": [
+   {
+    "name": "p_record_id",
+    "required": true
+   },
+   {
+    "name": "p_payment",
+    "required": true
+   },
+   {
+    "name": "p_reason",
+    "required": true
+   }
+  ],
+  "create_invoice": [
+   {
+    "name": "p_idempotency_key",
+    "required": true
+   },
+   {
+    "name": "p_customer_id",
+    "required": true
+   },
+   {
+    "name": "p_customer_name",
+    "required": true
+   },
+   {
+    "name": "p_customer_phone",
+    "required": true
+   },
+   {
+    "name": "p_customer_address",
+    "required": true
+   },
+   {
+    "name": "p_items",
+    "required": true
+   },
+   {
+    "name": "p_payment",
+    "required": false
+   },
+   {
+    "name": "p_notes",
+    "required": false
+   },
+   {
+    "name": "p_aadhaar_last4",
+    "required": false
+   },
+   {
+    "name": "p_corrects_invoice_id",
+    "required": false
+   }
+  ],
+  "create_sale": [
+   {
+    "name": "p_idempotency_key",
+    "required": true
+   },
+   {
+    "name": "p_customer_id",
+    "required": true
+   },
+   {
+    "name": "p_items",
+    "required": true
+   },
+   {
+    "name": "p_payments",
+    "required": false
+   },
+   {
+    "name": "p_note",
+    "required": false
+   },
+   {
+    "name": "p_aadhaar_last4",
+    "required": false
+   }
+  ],
+  "create_staff": [
+   {
+    "name": "p_login_id",
+    "required": true
+   },
+   {
+    "name": "p_password",
+    "required": true
+   },
+   {
+    "name": "p_full_name",
+    "required": true
+   },
+   {
+    "name": "p_perms",
+    "required": true
+   }
+  ],
+  "dashboard_summary": [],
+  "get_best_sellers": [
+   {
+    "name": "p_limit",
+    "required": false
+   }
+  ],
+  "get_invoice": [
+   {
+    "name": "p_invoice_id",
+    "required": true
+   }
+  ],
+  "get_invoice_settings": [],
+  "get_payment_record": [
+   {
+    "name": "p_record_id",
+    "required": true
+   }
+  ],
+  "list_customers": [
+   {
+    "name": "p_search",
+    "required": false
+   }
+  ],
+  "list_invoices": [
+   {
+    "name": "p_search",
+    "required": false
+   },
+   {
+    "name": "p_from",
+    "required": false
+   },
+   {
+    "name": "p_to",
+    "required": false
+   },
+   {
+    "name": "p_customer",
+    "required": false
+   },
+   {
+    "name": "p_status",
+    "required": false
+   },
+   {
+    "name": "p_limit",
+    "required": false
+   },
+   {
+    "name": "p_offset",
+    "required": false
+   }
+  ],
+  "list_payments": [
+   {
+    "name": "p_search",
+    "required": false
+   },
+   {
+    "name": "p_from",
+    "required": false
+   },
+   {
+    "name": "p_to",
+    "required": false
+   },
+   {
+    "name": "p_method",
+    "required": false
+   },
+   {
+    "name": "p_online_type",
+    "required": false
+   },
+   {
+    "name": "p_status",
+    "required": false
+   },
+   {
+    "name": "p_limit",
+    "required": false
+   },
+   {
+    "name": "p_offset",
+    "required": false
+   }
+  ],
+  "list_team": [],
+  "log_login": [
+   {
+    "name": "p_user_agent",
+    "required": false
+   }
+  ],
+  "payment_summary": [
+   {
+    "name": "p_from",
+    "required": false
+   },
+   {
+    "name": "p_to",
+    "required": false
+   },
+   {
+    "name": "p_method",
+    "required": false
+   }
+  ],
+  "provision_staff": [
+   {
+    "name": "p_user_id",
+    "required": true
+   },
+   {
+    "name": "p_full_name",
+    "required": true
+   },
+   {
+    "name": "p_perms",
+    "required": true
+   }
+  ],
+  "receive_customer_payment": [
+   {
+    "name": "p_customer_id",
+    "required": true
+   },
+   {
+    "name": "p_payment",
+    "required": true
+   },
+   {
+    "name": "p_request_id",
+    "required": false
+   }
+  ],
+  "record_customer_payment": [
+   {
+    "name": "p_customer_id",
+    "required": true
+   },
+   {
+    "name": "p_amount",
+    "required": true
+   },
+   {
+    "name": "p_method",
+    "required": true
+   },
+   {
+    "name": "p_reference",
+    "required": false
+   },
+   {
+    "name": "p_note",
+    "required": false
+   },
+   {
+    "name": "p_request_id",
+    "required": false
+   }
+  ],
+  "record_invoice_payment": [
+   {
+    "name": "p_invoice_id",
+    "required": true
+   },
+   {
+    "name": "p_payment",
+    "required": true
+   },
+   {
+    "name": "p_request_id",
+    "required": false
+   }
+  ],
+  "record_supplier_payment": [
+   {
+    "name": "p_supplier_id",
+    "required": true
+   },
+   {
+    "name": "p_amount",
+    "required": true
+   },
+   {
+    "name": "p_method",
+    "required": true
+   },
+   {
+    "name": "p_reference",
+    "required": false
+   },
+   {
+    "name": "p_note",
+    "required": false
+   },
+   {
+    "name": "p_request_id",
+    "required": false
+   }
+  ],
+  "reorder_gallery": [
+   {
+    "name": "p_ids",
+    "required": true
+   }
+  ],
+  "reset_staff_password": [
+   {
+    "name": "p_user_id",
+    "required": true
+   },
+   {
+    "name": "p_password",
+    "required": true
+   }
+  ],
+  "sales_trend": [
+   {
+    "name": "p_days",
+    "required": false
+   }
+  ],
+  "save_invoice_settings": [
+   {
+    "name": "p_data",
+    "required": true
+   }
+  ],
+  "save_product": [
+   {
+    "name": "p",
+    "required": true
+   }
+  ],
+  "save_product_with_bill": [
+   {
+    "name": "p",
+    "required": true
+   }
+  ],
+  "save_settings": [
+   {
+    "name": "p",
+    "required": true
+   }
+  ],
+  "save_shop_location": [
+   {
+    "name": "p_address",
+    "required": true
+   },
+   {
+    "name": "p_latitude",
+    "required": true
+   },
+   {
+    "name": "p_longitude",
+    "required": true
+   },
+   {
+    "name": "p_place_id",
+    "required": false
+   }
+  ],
+  "set_product_published": [
+   {
+    "name": "p_product_id",
+    "required": true
+   },
+   {
+    "name": "p_publish",
+    "required": true
+   }
+  ],
+  "set_staff_active": [
+   {
+    "name": "p_user_id",
+    "required": true
+   },
+   {
+    "name": "p_active",
+    "required": true
+   }
+  ],
+  "set_staff_permissions": [
+   {
+    "name": "p_user_id",
+    "required": true
+   },
+   {
+    "name": "p_perms",
+    "required": true
+   }
+  ],
+  "set_user_active": [
+   {
+    "name": "p_user_id",
+    "required": true
+   },
+   {
+    "name": "p_active",
+    "required": true
+   }
+  ],
+  "submit_enquiry": [
+   {
+    "name": "p_name",
+    "required": true
+   },
+   {
+    "name": "p_phone",
+    "required": true
+   },
+   {
+    "name": "p_product_id",
+    "required": true
+   },
+   {
+    "name": "p_variant_id",
+    "required": false
+   },
+   {
+    "name": "p_message",
+    "required": false
+   }
+  ],
+  "submit_review": [
+   {
+    "name": "p_product_id",
+    "required": true
+   },
+   {
+    "name": "p_name",
+    "required": true
+   },
+   {
+    "name": "p_phone",
+    "required": true
+   },
+   {
+    "name": "p_rating",
+    "required": true
+   },
+   {
+    "name": "p_comment",
+    "required": false
+   }
+  ],
+  "update_invoice_details": [
+   {
+    "name": "p_invoice_id",
+    "required": true
+   },
+   {
+    "name": "p_changes",
+    "required": true
+   },
+   {
+    "name": "p_reason",
+    "required": true
+   }
+  ],
+  "void_payment_record": [
+   {
+    "name": "p_record_id",
+    "required": true
+   },
+   {
+    "name": "p_reason",
+    "required": true
+   }
+  ]
+ }
+}

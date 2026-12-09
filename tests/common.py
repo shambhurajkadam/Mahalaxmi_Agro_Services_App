@@ -91,8 +91,8 @@ def seed_products():
     t = token_for(OWNER)
     out = {}
     for name, label, price, qty in (("TEST Urea", "50 kg", 270, 100), ("TEST Neem Oil", "1 L", 400, 40), ("TEST Maize Seed", "4 kg", 600, 25)):
-        _, pid = api("/rest/v1/rpc/save_product", {"name": name, "category_id": "cat-0", "pack_size": label, "selling_price": price, "mrp": price + 20,
-                                                   "quantity": qty, "min_stock": 5, "unit": "piece", "images": []}, t)
+        _, pid = api("/rest/v1/rpc/save_product", {"p": {"name": name, "category_id": "cat-0", "pack_size": label, "selling_price": price, "mrp": price + 20,
+                                                         "quantity": qty, "min_stock": 5, "unit": "piece", "images": []}}, t)
         if isinstance(pid, dict):
             pid = pid.get("product_id")
         out[name] = next(v["id"] for v in mock("/__db_product_variants") if v["product_id"] == pid)

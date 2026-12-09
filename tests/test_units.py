@@ -9,7 +9,7 @@ from mahalaxmi_agro.state import AuthState, BaseState, CatalogState, DashboardSt
 n_ok = 0
 def check(name, cond, extra=None):
     global n_ok
-    assert cond, "FAILED: " + name
+    assert cond, "FAILED: " + name + (" -> " + str(extra) if extra else "")
     n_ok += 1
 
 # --- money & numbers
@@ -261,5 +261,44 @@ from mahalaxmi_agro.state.common import num
 check("num: plain numbers, commas, Devanagari digits", num("12.5") == D("12.5") and num("1,234.50") == D("1234.50") and num(" 7 ") == 7 and num("०१२५") == 125 and num(".5") == D("0.5"))
 check("num: junk, exponent, Infinity and NaN are not numbers", all(num(t) is None for t in ("abc", "1e3", "Infinity", "-Infinity", "NaN", "", "  ", None, "1 2", "--1", "0x10")))
 check("pay: 'Infinity' / 'NaN' in an amount box is refused politely, not an error", all(pay(pf_mode="cash", pf_cash=t)[1] == "err_invalid_payment" for t in ("Infinity", "NaN")))
+
+
+# --- every database call the app makes uses the argument names of the live database function
+# (PostgREST answers 404 PGRST202 for a wrong name; this is how a broken "Save product" once got to the shop. The names are in
+#  tests/rpc_signatures.json, read from the database.)
+import ast, json
+_sigs = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rpc_signatures.json")))["functions"]
+_calls, _bad = 0, []
+for d, _, fs in os.walk("mahalaxmi_agro"):
+    for f in fs:
+        if not f.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(d, f)).read())
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "rpc"
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "supa" and node.args):
+                continue
+            first = node.args[0]
+            names = [first.value] if isinstance(first, ast.Constant) and isinstance(first.value, str) else (
+                [x.value for x in (first.body, first.orelse) if isinstance(x, ast.Constant)] if isinstance(first, ast.IfExp) else [])
+            if not names:
+                _bad.append(f"{f}:{node.lineno} function name is not a plain text")
+                continue
+            for fn in names:
+                _calls += 1
+                sig = _sigs.get(fn)
+                if sig is None:
+                    _bad.append(f"{f}:{node.lineno} {fn} is not a database function")
+                    continue
+                body = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "params"), None)
+                if isinstance(body, ast.Dict) and all(isinstance(k, ast.Constant) for k in body.keys):
+                    keys = {k.value for k in body.keys}
+                    allowed, required = {x["name"] for x in sig}, {x["name"] for x in sig if x["required"]}
+                    if keys - allowed or required - keys:
+                        _bad.append(f"{f}:{node.lineno} {fn}: sends {sorted(keys)}, database takes {sorted(allowed)}")
+                elif body is None and any(x["required"] for x in sig):
+                    _bad.append(f"{f}:{node.lineno} {fn} is called without its required arguments")
+check("every supa.rpc call names a real database function and (where written out) its real argument names", _calls >= 30 and not _bad, (_calls, _bad))
+check("the product form sends its product as the single argument p", '{"p": payload}' in open("mahalaxmi_agro/state/product_form.py").read())
 
 print(f"{n_ok} checks passed")

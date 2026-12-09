@@ -160,6 +160,15 @@ bill that is half written is never lost. **Check for updates** buttons (owner me
 of `RENDER_GIT_COMMIT` (Render sets it), or a fingerprint of the built files when that is missing. Every deploy therefore announces itself.
 See `mahalaxmi_agro/appversion.py`.
 
+## Purchase bill when adding a product
+
+On **Add product** (and **Add pack size**) the owner, or staff who may handle purchases, sees an optional **Purchase bill** section: supplier name,
+bill number and bill date. When the supplier name is filled, the stock quantity and purchase price above are needed too, and one database call,
+`save_product_with_bill`, does everything in one transaction: the product and pack, the supplier (found by name, or created), a purchase bill, the stock
+(and batch), the purchase price and the supplier's account (quantity x purchase price). A refusal leaves nothing behind, and the same save sent twice
+brings the stock in once. Left empty, the form works as before (stock comes in as opening stock). The migration is
+`supabase/migrations/20261209_01_save_product_with_bill.sql`; check it with `supabase/tests/product_bill_rollback_test.sql`.
+
 ## Tests
 
 ```
@@ -173,10 +182,15 @@ python tests/e2e_v3.py        # catalogue, stock, staff, enquiries, reviews, set
 python tests/e2e_v5.py        # invoices, payments, PDF, print, share, dashboard, settings, permissions, photo gallery
 python tests/e2e_guards.py    # billing guard rails, customers, who may bill
 python tests/e2e_maps.py      # Find our shop + Shop location (Google Maps replaced by tests/fake_google_maps.js)
+python tests/e2e_bill.py      # product form: purchase bill, supplier, stock, who may, same save twice
 python tests/e2e_update.py    # 'A new version is ready' bar and Check for updates (the server's /version.json is faked)
 # stop the app, start it again WITHOUT GOOGLE_MAPS_API_KEY, then:
 python tests/e2e_maps_nokey.py   # also: owner language buttons on a phone, GPS refused/slow/indoors, address search without a key
 ```
+
+The fake backend refuses a database call whose argument names differ from the real function (as the real database does, with a 404), using
+`tests/rpc_signatures.json`, and `test_units.py` checks every `supa.rpc(...)` call in the app against the same file. Refresh the file after changing a database
+function: `select proname, pg_get_function_arguments(oid) from pg_proc join pg_namespace n on n.oid = pronamespace where nspname = 'public'`.
 
 The browser test covers: owner adds a product with photos and farmers see it; owner changes stock and price and
 farmers update without refreshing; staff changes stock; a photo replacement; farmer and unauthorised staff refused

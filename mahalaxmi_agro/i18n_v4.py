@@ -494,3 +494,31 @@ _add({
     "err_unknown_setting": ("ही सेटिंग माहीत नाही.", "यह सेटिंग मालूम नहीं।", "That setting is not known."),
     "err_user_not_found_or_owner": ("हा वापरकर्ता सापडला नाही किंवा मालक आहे.", "यह उपयोगकर्ता नहीं मिला या मालिक है।", "That user was not found, or is the owner."),
 })
+
+
+# ---- purchase bill in the product form
+_add({
+    "sec_bill": ("खरेदी बिल (ऐच्छिक)", "खरीद बिल (वैकल्पिक)", "Purchase bill (optional)"),
+    "bill_hint": (
+        "हा माल पुरवठादाराच्या बिलासह आला असेल तर येथे भरा. वर साठा संख्या आणि खरेदी किंमत (प्रति नग/पॅक) लिहिणे आवश्यक. साठा, खरेदी किंमत आणि पुरवठादाराचा हिशोब एकत्र नोंदवला जातो. बिलाची तारीख रिकामी ठेवली तर आजची धरली जाते.",
+        "यह माल सप्लायर के बिल के साथ आया हो तो यहाँ भरें। ऊपर स्टॉक की मात्रा और खरीद कीमत (प्रति नग/पैक) लिखना ज़रूरी है। स्टॉक, खरीद कीमत और सप्लायर का हिसाब साथ में दर्ज होता है। बिल की तारीख खाली रखें तो आज की मानी जाती है।",
+        "Fill this in if the stock came with a supplier's bill. The quantity and the purchase price (per piece/pack) above are needed. The stock, the purchase price and the supplier's account are recorded together. Leave the date empty for today.",
+    ),
+    "f_supplier": ("पुरवठादाराचे नाव", "सप्लायर का नाम", "Supplier name"),
+    "f_bill_no": ("बिल क्रमांक", "बिल नंबर", "Bill number"),
+    "f_bill_date": ("बिलाची तारीख", "बिल की तारीख", "Bill date"),
+    "bill_amount": ("बिलाची रक्कम (संख्या × खरेदी किंमत)", "बिल की रकम (मात्रा × खरीद कीमत)", "Bill amount (quantity × purchase price)"),
+    "err_supplier_required": ("पुरवठादाराचे नाव लिहा.", "सप्लायर का नाम लिखें।", "Enter the supplier's name."),
+    "err_bill_quantity_required": (
+        "बिल नोंदवण्यासाठी साठा संख्या (० पेक्षा जास्त) लिहा.",
+        "बिल दर्ज करने के लिए स्टॉक की मात्रा (0 से ज़्यादा) लिखें।",
+        "Enter the stock quantity (more than 0) to record a bill.",
+    ),
+    "err_bill_price_required": (
+        "बिल नोंदवण्यासाठी खरेदी किंमत (० पेक्षा जास्त) लिहा.",
+        "बिल दर्ज करने के लिए खरीद कीमत (0 से ज़्यादा) लिखें।",
+        "Enter the purchase price (more than 0) to record a bill.",
+    ),
+    "err_bill_date_in_future": ("बिलाची तारीख आजच्या पुढची असू शकत नाही.", "बिल की तारीख आज के बाद की नहीं हो सकती।", "The bill date cannot be in the future."),
+    "err_invalid_bill_no": ("बिल क्रमांक खूप मोठा आहे (६० अक्षरांपर्यंत).", "बिल नंबर बहुत लंबा है (60 अक्षर तक)।", "The bill number is too long (up to 60 characters)."),
+})

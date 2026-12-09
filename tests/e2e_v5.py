@@ -388,7 +388,7 @@ with sync_playwright() as p:
     ow.fill("#pay-search", "")
     ow.locator("#pay-go").click()
     ow.select_option("#pay-type", label="Google Pay")
-    check("pay history: filter by online type (Google Pay)", wait_for(lambda: prow() == 1) and "GPAY55667788" in ow.inner_text("#pay-list"), prow())
+    check("pay history: filter by online type (Google Pay)", wait_for(lambda: prow() == 1 and "GPAY55667788" in ow.inner_text("#pay-list")), prow())
     ow.select_option("#pay-type", label="All")
     ow.select_option("#pay-status", label="Voided")
     check("pay history: filter voided shows the two voided receipts, struck through", wait_for(lambda: prow() == 2) and ow.locator("#pay-list .voided").count() == 2, prow())

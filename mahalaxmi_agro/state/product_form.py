@@ -19,7 +19,7 @@ FIELDS = (
     "name", "name_mr", "name_hi", "brand", "category_id", "subcategory", "description", "usage_info",
     "pack_size", "sku", "barcode", "mrp", "selling_price", "purchase_price", "discount_percent",
     "discount_amount", "gst_rate", "offer_text", "quantity", "unit", "min_stock", "batch_no", "mfg_date",
-    "expiry_date", "stock_reason", "owner_rating", "owner_rating_count",
+    "expiry_date", "stock_reason", "owner_rating", "owner_rating_count", "supplier_name", "bill_no", "bill_date",
 )
 NUMBER_FIELDS = {
     "mrp": "f_mrp", "selling_price": "f_selling", "purchase_price": "f_purchase", "discount_percent": "f_disc_pct",
@@ -59,6 +59,7 @@ class ProductFormState(AuthState):
     photos: list[PhotoItem] = []
     categories: list[Opt] = []
     brand_names: list[str] = []
+    supplier_names: list[str] = []
     product_id: str = ""
     variant_id: str = ""
     is_new: bool = True
@@ -93,6 +94,20 @@ class ProductFormState(AuthState):
     def new_stock_fields(self) -> bool:
         """Batch and dates make sense when stock is being added (a new product / pack size)."""
         return self.is_new or self.pack_only or self.variant_id == ""
+
+    @rx.var
+    def bill_visible(self) -> bool:
+        """The supplier's purchase bill belongs to stock that is coming in now, so only for a new product / pack size,
+        and only for someone who may handle purchases."""
+        return self.can_purchases and (self.is_new or self.pack_only or self.variant_id == "")
+
+    @rx.var
+    def bill_total(self) -> str:
+        """quantity x purchase price: what the bill adds to the supplier's account."""
+        qty, cost = num(self.f.get("quantity")), num(self.f.get("purchase_price"))
+        if qty is None or cost is None or qty <= 0 or cost <= 0:
+            return ""
+        return _money((qty * cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
     @rx.var
     def final_price(self) -> str:
@@ -154,6 +169,13 @@ class ProductFormState(AuthState):
                 Opt(id=str(c["id"]), name=str(c.get(name_key) or c.get("name_en") or "")) for c in cats if c.get("is_active", True)
             ]
             self.brand_names = [str(b["name"]) for b in brands]
+            self.supplier_names = []
+            if self.can_purchases:  # earlier suppliers are suggested while typing the supplier's name
+                try:
+                    sups = await supa.select("suppliers", {"select": "name", "is_active": "eq.true", "order": "name.asc", "limit": 500}, token)
+                    self.supplier_names = [str(s["name"]) for s in sups]
+                except supa.SupabaseError:
+                    pass
             if pid and is_uuid(pid):
                 await self._load_existing(pid, vid, token, {str(b["id"]): str(b["name"]) for b in brands})
             else:
@@ -383,6 +405,16 @@ class ProductFormState(AuthState):
             return None, t("err_selling_price_required")
         if publish and not self.photos:
             return None, t("err_photo_required")
+        # a purchase bill: the stock, the purchase price and the supplier's account are recorded together with the product
+        bill = self.bill_visible and any(f[k].strip() for k in ("supplier_name", "bill_no", "bill_date"))
+        if bill:
+            if not f["supplier_name"].strip():
+                return None, t("err_supplier_required")
+            qty, cost = num(f["quantity"]), num(f["purchase_price"])
+            if qty is None or qty <= 0:
+                return None, t("err_bill_quantity_required")
+            if cost is None or cost <= 0:
+                return None, t("err_bill_price_required")
         payload: dict[str, Any] = {
             "product_id": self.product_id,
             "request_id": self._req,
@@ -412,6 +444,11 @@ class ProductFormState(AuthState):
             payload["quantity"] = f["quantity"].strip() or "0"
             payload["adjust_stock"] = True
             payload["stock_note"] = f["stock_reason"].strip() or "Edited from product form"
+        if bill:
+            payload["supplier_name"] = f["supplier_name"].strip()
+            payload["bill_no"] = f["bill_no"].strip()
+            if f["bill_date"].strip():
+                payload["bill_date"] = f["bill_date"].strip()
         return payload, ""
 
     async def _save(self, publish: bool):
@@ -428,7 +465,11 @@ class ProductFormState(AuthState):
         self.saving = True
         yield
         try:
-            result = await supa.rpc("save_product", payload, token)
+            # both database functions take ONE argument, named p; with a purchase bill the stock comes in through the bill
+            if "supplier_name" in payload:
+                result = await supa.rpc("save_product_with_bill", {"p": payload}, token)
+            else:
+                result = await supa.rpc("save_product", {"p": payload}, token)
         except supa.SupabaseError as exc:
             self.error = db_error_text(lang, exc)
             self.saving = False

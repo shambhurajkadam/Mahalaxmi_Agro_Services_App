@@ -207,6 +207,41 @@ def stock_panel() -> rx.Component:
     )
 
 
+def bill_panel() -> rx.Component:
+    """The supplier's bill that brought this stock (optional): supplier, bill number, date."""
+    return rx.cond(
+        F.bill_visible,
+        rx.el.section(
+            rx.el.h2(TR["sec_bill"], class_name="band-title"),
+            rx.el.p(TR["bill_hint"], class_name="muted"),
+            rx.el.div(
+                rx.el.div(
+                    rx.el.label(TR["f_supplier"], html_for="pf-supplier_name"),
+                    rx.el.input(
+                        id="pf-supplier_name", value=F.f["supplier_name"], on_change=F.set_field("supplier_name"),
+                        autocomplete="off", max_length=120, custom_attrs={"list": "supplier-list"},
+                    ),
+                    rx.el.datalist(rx.foreach(F.supplier_names, lambda s: rx.el.option(value=s)), id="supplier-list"),
+                    class_name="field wide",
+                ),
+                field("f_bill_no", "bill_no", max_length=60),
+                field("f_bill_date", "bill_date", kind="date"),
+                class_name="form-grid",
+            ),
+            rx.cond(
+                F.bill_total != "",
+                rx.el.div(
+                    rx.el.span(TR["bill_amount"], class_name="muted"),
+                    rx.el.b(F.bill_total, class_name="pd-price", id="pf-bill-total"),
+                    class_name="preview",
+                ),
+            ),
+            class_name="panel",
+            id="pf-bill",
+        ),
+    )
+
+
 def rating_panel() -> rx.Component:
     return rx.cond(
         AuthState.is_owner,
@@ -235,6 +270,7 @@ def form_body() -> rx.Component:
                 photos_panel(),
                 pricing_panel(),
                 stock_panel(),
+                bill_panel(),
                 rating_panel(),
                 rx.el.div(
                     rx.el.button(
